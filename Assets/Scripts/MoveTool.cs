@@ -114,6 +114,7 @@ public class MoveTool : MonoBehaviour
 
         if (!IsTransformMode()) return false;
         if (ActiveTarget == null || (previewMode && !previewInteractionEnabled)) return false;
+        if (!CanTransformActiveTarget()) return false;
         if (activeGizmoDragMode != GizmoDragMode.None) return true;
         if (!EditInput.LeftPressedThisFrame()) return false;
         if (PlacementController.IsScreenPositionOverBlockingUi(EditInput.MousePosition)) return false;
@@ -139,10 +140,11 @@ public class MoveTool : MonoBehaviour
             return;
         }
 
-        if (ActiveTarget == null || (previewMode && !previewInteractionEnabled))
+        if (ActiveTarget == null || (previewMode && !previewInteractionEnabled) || !CanTransformActiveTarget())
         {
             CancelRuntimeDragStates();
             SetGizmoVisible(false);
+            if (!previewMode && ActiveTarget != null) HandleRefusedKeyboardNudge();
             return;
         }
 
@@ -872,6 +874,21 @@ public class MoveTool : MonoBehaviour
     // The 移動 tab shows only arrows and the 回転 tab only rings; the trial preview keeps both.
     bool ShowArrows => previewMode || TransformToolSettings.Tool == TransformTool.Move;
     bool ShowRings => previewMode || TransformToolSettings.Tool == TransformTool.Rotate;
+
+    // Trial copies (preview) are always movable; editor placements only as whole units outside the step editor.
+    bool CanTransformActiveTarget() => previewMode || (sel != null && sel.CanTransformSelection);
+
+    // The handles are hidden, so a nudge key would otherwise do nothing silently.
+    void HandleRefusedKeyboardNudge()
+    {
+        if (EditWorkspace.AreTransformShortcutsBlocked()) return;
+        if (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) ||
+            Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand) ||
+            Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt)) return;
+        if (Input.GetKeyDown(KeyCode.UpArrow) || Input.GetKeyDown(KeyCode.DownArrow) ||
+            Input.GetKeyDown(KeyCode.LeftArrow) || Input.GetKeyDown(KeyCode.RightArrow))
+            sel.TryBeginTransform();
+    }
 
     bool IsTransformMode()
     {

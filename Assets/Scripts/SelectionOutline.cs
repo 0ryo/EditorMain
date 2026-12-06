@@ -450,9 +450,14 @@ public class SelectionOutline : MonoBehaviour
         return cachedCamera;
     }
 
+    SelectionService selectionService;
+
+    // Corner handles appear only where scaling is allowed (whole units, outside the step editor; SelectionService.TransformBlockReason).
     bool IsScaleMode()
     {
-        return EditModeService.I != null && EditModeService.I.Mode == EditMode.Scale;
+        if (EditModeService.I == null || EditModeService.I.Mode != EditMode.Scale) return false;
+        if (selectionService == null) selectionService = FindFirstObjectByType<SelectionService>();
+        return selectionService == null || selectionService.CanTransformSelection;
     }
 
     public Material GetRuntimeLineMaterial()

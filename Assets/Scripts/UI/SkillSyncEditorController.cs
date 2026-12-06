@@ -218,6 +218,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
     {
         EndTrial(); CancelGhost();
         EditWorkspace.TransformShortcutsSuppressed=false;
+        SelectionService.TransformLocked=false;
         if(graph!=null) graph.GraphChanged-=GraphChanged;
         if(selection!=null) {selection.OnSelectionChanged-=SelectionChanged;selection.OperationMessage-=SelectionMessage;selection.DeleteGuard=null;}
         SkillSyncContextMenu.Close();
@@ -261,6 +262,8 @@ public sealed class SkillSyncEditorController : MonoBehaviour
             return;
         }
         EditWorkspace.TransformShortcutsSuppressed=mode==1 && trial==null;
+        // The step editor only shows the layout; moving placements belongs to 配置を編集 (trial copies use MoveTool's preview).
+        SelectionService.TransformLocked=mode==1;
         var expansion=GetComponent<SkillSyncWorkspaceExpansion>();
         if(expansion!=null) {
             // UD-4 option A: keep the camera rect fixed so selecting a part never opens/closes the right panel.
@@ -530,6 +533,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         else if(role=="height" || role=="angle")
         {
             if(!Number(value,out float n)) {Notify("数値を入力してください",true);Refresh();return;}
+            if(ghost==null && selection.Current!=null && !selection.TryBeginTransform()) {Refresh();return;}
             Transform target=ghost!=null?ghost.Transform:selection.Current!=null?selection.Current.transform:null;
             if(target!=null && ghost==null && selectionInfo.multiple) ApplyRelative(role,n);
             else if(target!=null)
@@ -616,6 +620,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         value=(value??"").Trim();
         if(trial!=null || ghost!=null || primary==null || !SelectionService.CanEdit(primary) || value.Length==0) {RefreshValues();return;}
         if(!Number(value,out float percent)) {Notify("数値を入力してください",true);RefreshValues();return;}
+        if(!selection.TryBeginTransform()) {RefreshValues();return;}
         bool together=selectionInfo.multiple;
         float clamped=Mathf.Clamp(percent,10f,1000f);
         if(!Mathf.Approximately(clamped,percent)) Notify("大きさは10〜1000 %の範囲に丸めました",false);
@@ -702,7 +707,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
     {
         var direction=EditorCameraNavigationMath.ScreenDirectionToGroundAxis(cameraView,screenDirection);
         if(ghost!=null) {ghost.Transform.position+=direction*.1f;return;}
-        if(selection.Current==null || !SelectionService.CanEdit(selection.Current)) return;
+        if(selection.Current==null || !SelectionService.CanEdit(selection.Current) || !selection.TryBeginTransform()) return;
         var session=new SelectionTransformSession(selection);selection.Current.transform.position+=direction*.1f;session.Commit("Move 10 cm");
     }
     void AddStep()

@@ -36,6 +36,46 @@ public class SelectionService : MonoBehaviour
         }
         return true;
     }
+    // Set by SkillSyncEditorController while the step editor is open: placements stay where the 配置 screen put them.
+    // Trial copies are moved through MoveTool's preview mode and are not affected.
+    public static bool TransformLocked { get; set; }
+    public const string StepEditorTransformMessage = "手順の編集中は部品を動かせません。「配置を編集」で動かしてください";
+    public const string PartTransformMessage = "グループやモデルの一部だけは動かせません。選択を外してから全体を選んで動かしてください";
+
+    int transformCheckFrame = -1;
+    string transformBlockReason;
+    public bool CanTransformSelection => TransformBlockReason == null;
+    // Move/rotate/scale only whole units: a top-level placement, or a flat group with every member selected.
+    // A part drilled into from a model or a group must not drift away from the rest of it.
+    public string TransformBlockReason
+    {
+        get
+        {
+            if (TransformLocked) return StepEditorTransformMessage;
+            if (transformCheckFrame == Time.frameCount) return transformBlockReason;
+            transformCheckFrame = Time.frameCount;
+            transformBlockReason = null;
+            foreach (var item in selected)
+            {
+                if (!CanEdit(item)) continue;
+                var parent = item.transform.parent;
+                bool insideModel = parent != null && parent.GetComponentInParent<PlacedObject>(true) != null;
+                bool partOfGroup = !string.IsNullOrEmpty(item.editorGroupId) &&
+                    SelectionGroups.Expand(new[] { item }).Where(CanEdit).Any(member => !Contains(member));
+                if (insideModel || partOfGroup) { transformBlockReason = PartTransformMessage; break; }
+            }
+            return transformBlockReason;
+        }
+    }
+    // For one-shot edits (keys, fields, buttons): says why nothing moved.
+    public bool TryBeginTransform()
+    {
+        string reason = TransformBlockReason;
+        if (reason == null) return true;
+        OperationMessage?.Invoke(reason);
+        return false;
+    }
+
     public SelectionOutline outline;
 
     public PrefabRegistry registry;
@@ -361,6 +401,7 @@ public class SelectionService : MonoBehaviour
     void PublishSelection()
     {
         Current = selected.LastOrDefault();
+        transformCheckFrame = -1;
         EnsureOutline();
         if (outline != null) outline.ShowFor(Current != null ? Current.gameObject : null);
         OnSelectionChanged?.Invoke(Current);
@@ -461,6 +502,10 @@ public class SelectionService : MonoBehaviour
         if (axis < 0 || axis > 2) return;
         var items = selected.Where(CanEdit).OrderBy(item => item.transform.position[axis]).ToList();
         if (items.Count < (distribute ? 3 : 2) || Current == null) return;
+        if (!TryBeginTransform()) return;
+        // Members are lined up one by one, which would pull a group apart.
+        if (items.Any(item => !string.IsNullOrEmpty(item.editorGroupId)))
+        { OperationMessage?.Invoke("グループを含む選択は整列できません。グループを解除してから整列してください"); return; }
         float first = items[0].transform.position[axis];
         float last = items[items.Count - 1].transform.position[axis];
         var commands = new List<IEditorCommand>();

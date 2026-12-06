@@ -47,6 +47,7 @@ persistentDataPath/Projects/*.skillsync.json
 - `CommandService` / `CommandStack` / command classes: 編集操作のDo/Undo/Redo。
 - `SelectionGroups`はTransform階層を変更しない平坦な選択グループ。`editorGroupId`を配置ルートと部品状態に保存し、複製・貼付けではグループIDも再発行する。Ctrl/Cmd+Gでグループ化、Shift併用で解除する。
 - ビューポートの通常クリックは`SelectionService.SelectPicked`で、初回は階層モデルのルートまたは平坦グループ全体を選択し、以後はクリックごとにクリック位置の部品へ向かって1階層ずつ内側を選ぶ（車→左前輪の取付位置→ナット、子が直接なら2回で到達。`PlacedObjectOptionProvider.ScreenCandidate`、ユーザー指定）。別グループ・選択解除・一覧からの明示選択で部品選択状態を解除する。移動・回転・拡縮は既存の`SelectionTransformSession`を通し、親子の二重変形を避ける。一覧では指定した階層行の選択を維持する。
+- 移動・回転・拡縮（ギズモ・本体ドラッグ・キー・右パネルの数値・整列）は、親のない配置か、全員を選んだ平坦グループにだけ効く。モデルやグループの一部だけを選んでいるとき、および手順画面（`SelectionService.TransformLocked`、動作確認の試行コピーは対象外）では、ギズモ・拡縮ハンドルを出さず、操作時に理由を通知する（`SelectionService.TransformBlockReason`、ユーザー指定。評価で先生が2回クリックした部品だけを動かし、タイヤが分解したため）。グループを含む選択は整列しない。
 - `SelectionClipboard`はPlay中の配置物コピーをデータのsnapshotとして保持し、隠し配置instanceを作らない。`PasteSelectionCommand`は元Prefabと部品pathを検証して全件を非表示のstaging下で復元し、成功後に公開する。貼り付けごとに新IDを割り当て、Undo/Redoは同じinstanceとIDを保持する。子部品の単体コピーは元モデル内のpathを引き継ぎ、Scenario条件参照は複製しない。
 
 ### 編集ビューポートの表示
