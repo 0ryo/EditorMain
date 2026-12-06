@@ -153,14 +153,14 @@ public sealed class SkillSyncInspectorScroll : MonoBehaviour
         return RectTransformUtility.RectangleContainsScreenPoint((RectTransform)transform, EditInput.MousePosition, camera);
     }
 
-    // An open list (the condition type, the target picker) or a dialog keeps the wheel for itself.
+    // An open list (the condition type, the target window under the pointer) or a dialog keeps the wheel for itself.
     bool Blocked()
     {
         if (EditWorkspace.HasOpenModal) return true;
         if (view.conditionTypeDropdown != null && view.conditionTypeDropdown.IsExpanded) return true;
         var picker = view.GetComponentInParent<SkillSyncObjectPicker>();
         if (picker == null) picker = view.transform.root.GetComponentInChildren<SkillSyncObjectPicker>(true);
-        return picker != null && picker.IsOpen;
+        return picker != null && picker.OverPanel(EditInput.MousePosition);
     }
 
     // Moving to a field below the visible part (Tab) brings it into view.

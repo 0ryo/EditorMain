@@ -8,11 +8,15 @@ using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 #endif
 
-// Target chooser for a condition: a searchable, collapsible part tree, plus the on-screen banner shown while
-// a target is picked in the 3D view (the first click only marks the whole group as provisional).
+// Target chooser for a condition: a floating window (move by its title, resize from any edge, place remembered)
+// with a searchable, collapsible part tree, plus the on-screen banner shown while a target is picked in the 3D view
+// (the first click only marks the whole group as provisional). Hovering a row (or moving to it with ↑↓) shows that
+// part emphasized in the 3D view, and the camera stays usable outside the window.
 public sealed class SkillSyncObjectPicker : MonoBehaviour
 {
-    const float RowHeight = 34, Indent = 18, PanelWidth = 360, SearchHeight = 36;
+    const float RowHeight = 36, Indent = 24, Expander = 24, SearchHeight = 36, TitleHeight = 40, ToolsHeight = 28,
+        LookWidth = 52, BadgeWidth = 34, PickWidth = 140, MinWidth = 400, MinHeight = 320, DefaultWidth = 460, DefaultHeight = 640, Margin = 8;
+    const string WindowKey = "SkillSync.TargetWindow";
     static readonly Color32 Ink = new Color32(23, 34, 54, 255), Muted = new Color32(88, 103, 124, 255),
         Blue = new Color32(8, 102, 232, 255), BlueSoft = new Color32(234, 242, 255, 255), Line = new Color32(205, 213, 224, 255);
 
@@ -21,8 +25,20 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
     public UnityEngine.UI.Button template, dismiss, cancel;
     public TMP_Text instruction;
     public bool IsOpen=>menu.activeSelf;
-    public bool BlocksPointer(Vector2 point)=>IsOpen || (picking.activeSelf && RectTransformUtility.RectangleContainsScreenPoint((RectTransform)instruction.transform.parent,point));
+    // Clicks into the 3D view stay with the picker while it is open (a click on a part chooses it)…
+    public bool BlocksPointer(Vector2 point)=>IsOpen || CoversPoint(point);
+    // …but camera orbit, pan and zoom only stop over the window itself, so a part can be looked at from another side.
+    public bool CoversPoint(Vector2 point)=>OverPanel(point) || (picking.activeSelf && RectTransformUtility.RectangleContainsScreenPoint((RectTransform)instruction.transform.parent,point));
     readonly List<GameObject> rows=new List<GameObject>();
+    // Rows that choose a part, in list order, for ↑↓ and Enter.
+    sealed class NavRow {public UnityEngine.UI.Button button;public SkillSyncRoundedGraphic background;public Color color,border;public float borderWidth;public PlacedObject candidate;public Action action;public bool tree;}
+    readonly List<NavRow> navRows=new List<NavRow>();
+    int keyIndex=-1, compositionFrame=-10;
+    TMP_Text title, count;
+    RectTransform anchor;
+    float closedOnAnchorAt=-10;
+    bool windowBuilt;
+    static Rect? savedWindow;
     ObjectCandidatePreview preview, provisionalPreview;
     public Action CancelPicking, ConfirmPicking;
     public PlacedObject Provisional { get; private set; }
@@ -38,16 +54,11 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
     string currentId, excludedId, suggestedId;
 
     void Awake() {dismiss.onClick.AddListener(Close);cancel.onClick.AddListener(()=>CancelPicking?.Invoke());}
-    public void Close() {menu.SetActive(false);ClearPreview();}
-    // While the list is open, a click on a part in the 3D view (outside the list) starts the 3D pick with that part provisional.
-    public bool OverPanel(Vector2 point)=>IsOpen && RectTransformUtility.RectangleContainsScreenPoint(panel,point);
-    public void PickFromView(PlacedObject candidate)
-    {
-        var start=eyedropper;
-        Close();
-        start?.Invoke();
-        SetProvisional(candidate);
-    }
+    public void Close() {menu.SetActive(false);ClearPreview();keyIndex=-1;}
+    // Includes the resize edges just outside the window.
+    public bool OverPanel(Vector2 point)=>IsOpen && RectTransformUtility.ScreenPointToLocalPointInRectangle(panel,point,null,out var local) &&
+        new Rect(panel.rect.x-8,panel.rect.y-8,panel.rect.width+16,panel.rect.height+16).Contains(local);
+    void FocusSearch() {if(search && IsOpen) {search.Select();search.ActivateInputField();}}
 
     public static bool ConfirmPressedThisFrame()
     {
@@ -124,8 +135,11 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
     }
 
     // suggestedId: the part selected on the placement screen, offered once at the top while the field is empty (never filled in by itself).
-    public void Show(PlacedObject[] objects,RectTransform anchor,Action<string> choose,Action eyedropper,string currentId=null,string excludedId=null,string suggestedId=null) {
+    public void Show(PlacedObject[] objects,RectTransform anchor,Action<string> choose,Action eyedropper,string currentId=null,string excludedId=null,string suggestedId=null,string fieldLabel=null) {
+        // A second click on the field that opened the window closes it (the press already closed it; do not reopen on release).
+        if(!IsOpen && anchor==this.anchor && Time.unscaledTime-closedOnAnchorAt<0.8f) {closedOnAnchorAt=-10;return;}
         ClearPreview();
+        this.anchor=anchor;
         this.choose=choose;this.eyedropper=eyedropper;this.currentId=currentId;this.excludedId=excludedId;this.suggestedId=suggestedId;
         all=objects;
         BuildTree();
@@ -137,27 +151,288 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
             var placed=node.GetComponent<PlacedObject>();
             if(placed && children.ContainsKey(placed)) expanded.Add(placed);
         }
-        EnsureSearch();
+        // With nothing set yet, the top groups start open: an opened group next to closed ones shows how the list works.
+        if(!current)
+        {
+            var groups=roots.Where(r=>children.ContainsKey(r)).ToList();
+            if(groups.Sum(g=>children[g].Count)<=40) foreach(var g in groups) expanded.Add(g);
+        }
+        EnsureWindow();
+        title.text="「"+(string.IsNullOrEmpty(fieldLabel)?"対象":fieldLabel)+"」を選ぶ";
         search.SetTextWithoutNotify("");
         menu.SetActive(true);menu.transform.SetAsLastSibling();
+        PlaceWindow(anchor);
+        keyIndex=-1;
         Rebuild(true);
-        // Directly under the field that was pressed (above it when there is more room there), only as tall as its rows,
-        // so the label above the field stays visible and each field's list opens at its own place.
-        float wanted=Mathf.Min(480,SearchHeight+30+rows.Count*RowHeight);
-        if(all.Length+1>rows.Count) wanted=Mathf.Max(wanted,Mathf.Min(480,SearchHeight+30+6*RowHeight));
-        var corners = new Vector3[4];
-        anchor.GetWorldCorners(corners);
-        var menuRect = (RectTransform)menu.transform;
-        var bottomLeft = menuRect.InverseTransformPoint(corners[0]);
-        var topLeft = menuRect.InverseTransformPoint(corners[1]);
-        float under = menuRect.rect.yMax - bottomLeft.y, over = menuRect.rect.yMax - topLeft.y;
-        float below = menuRect.rect.height - 12 - under, above = over - 12;
-        bool openBelow = below >= wanted || below >= above;
-        float height = Mathf.Max(SearchHeight + 30 + 2 * RowHeight, Mathf.Min(wanted, openBelow ? below : above));
-        float top = openBelow ? under : Mathf.Max(12, over - height);
-        panel.anchoredPosition = new Vector2(bottomLeft.x - menuRect.rect.xMin, -top);
-        panel.sizeDelta=new Vector2(PanelWidth,height);
+        if(current) ScrollTo(navRows.FirstOrDefault(r=>r.tree && r.candidate==current),true);
         search.Select();search.ActivateInputField();
+    }
+
+    // ---- Window: placement, move and resize ----
+    RectTransform MenuRect=>(RectTransform)menu.transform;
+    // Window edges in the menu's top-down coordinates (x right, y down from the top).
+    void PlaceWindow(RectTransform anchor)
+    {
+        var area=MenuRect.rect;
+        Rect window;
+        if(savedWindow==null && PlayerPrefs.HasKey(WindowKey))
+        {
+            var parts=PlayerPrefs.GetString(WindowKey).Split(',');
+            if(parts.Length==4 && parts.All(p=>float.TryParse(p,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out _)))
+            {
+                var v=parts.Select(p=>float.Parse(p,System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                savedWindow=new Rect(v[0],v[1],v[2],v[3]);
+            }
+        }
+        if(savedWindow!=null) window=savedWindow.Value;
+        else
+        {
+            // First time: just left of the field (the inspector is on the right), so the 3D view keeps most of its room.
+            var corners=new Vector3[4];
+            anchor.GetWorldCorners(corners);
+            var topLeft=MenuRect.InverseTransformPoint(corners[1]);
+            var topRight=MenuRect.InverseTransformPoint(corners[2]);
+            float width=DefaultWidth, height=Mathf.Min(DefaultHeight,area.height-2*Margin);
+            float left=topLeft.x-area.xMin-12-width;
+            if(left<Margin) left=topRight.x-area.xMin+12;
+            float top=area.yMax-topLeft.y-TitleHeight;
+            window=new Rect(left,top,width,height);
+        }
+        ApplyWindow(window,true);
+    }
+    void ApplyWindow(Rect window,bool move)
+    {
+        var area=MenuRect.rect;
+        float maxWidth=area.width-2*Margin, maxHeight=area.height-2*Margin;
+        float left=window.xMin, top=window.yMin, right=window.xMax, bottom=window.yMax;
+        if(move)
+        {
+            float width=Mathf.Clamp(right-left,MinWidth,maxWidth), height=Mathf.Clamp(bottom-top,MinHeight,maxHeight);
+            left=Mathf.Clamp(left,Margin,area.width-Margin-width);top=Mathf.Clamp(top,Margin,area.height-Margin-height);
+            right=left+width;bottom=top+height;
+        }
+        else
+        {
+            left=Mathf.Max(left,Margin);top=Mathf.Max(top,Margin);
+            right=Mathf.Min(right,area.width-Margin);bottom=Mathf.Min(bottom,area.height-Margin);
+        }
+        panel.anchorMin=panel.anchorMax=panel.pivot=new Vector2(0,1);
+        panel.anchoredPosition=new Vector2(left,-top);
+        panel.sizeDelta=new Vector2(right-left,bottom-top);
+        savedWindow=new Rect(left,top,right-left,bottom-top);
+    }
+    Rect CurrentWindow=>new Rect(panel.anchoredPosition.x,-panel.anchoredPosition.y,panel.sizeDelta.x,panel.sizeDelta.y);
+    // side (0,0) moves the window; otherwise x/y say which edge follows the pointer (y 1 = top edge).
+    internal void DragWindow(Vector2 side,PointerEventData data)
+    {
+        var camera=data.pressEventCamera;
+        if(!RectTransformUtility.ScreenPointToLocalPointInRectangle(MenuRect,data.position,camera,out var now) ||
+           !RectTransformUtility.ScreenPointToLocalPointInRectangle(MenuRect,data.position-data.delta,camera,out var before)) return;
+        float dx=now.x-before.x, dy=-(now.y-before.y);
+        var w=CurrentWindow;
+        float left=w.xMin, top=w.yMin, right=w.xMax, bottom=w.yMax;
+        if(side==Vector2.zero) {ApplyWindow(new Rect(left+dx,top+dy,w.width,w.height),true);return;}
+        if(side.x<0) left=Mathf.Min(left+dx,right-MinWidth);
+        if(side.x>0) right=Mathf.Max(right+dx,left+MinWidth);
+        if(side.y>0) top=Mathf.Min(top+dy,bottom-MinHeight);
+        if(side.y<0) bottom=Mathf.Max(bottom+dy,top+MinHeight);
+        ApplyWindow(Rect.MinMaxRect(left,top,right,bottom),false);
+    }
+    internal void SaveWindow()
+    {
+        var w=CurrentWindow;
+        PlayerPrefs.SetString(WindowKey,string.Join(",",new[]{w.x,w.y,w.width,w.height}.Select(v=>v.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture))));
+        PlayerPrefs.Save();
+    }
+
+    // Built once at run time around the prefab's panel: title bar, close button, search, tools, resize edges.
+    void EnsureWindow()
+    {
+        EnsureSearch();
+        if(windowBuilt) return;
+        windowBuilt=true;
+        // No full-screen backdrop: the 3D view stays usable for the camera; a click outside closes the window (LateUpdate).
+        dismiss.gameObject.SetActive(false);
+        var background=panel.GetComponent<SkillSyncRoundedGraphic>();
+        if(background) {background.borderColor=new Color32(150,163,182,255);background.borderWidth=1;}
+        content.anchorMin=new Vector2(0,1);content.anchorMax=new Vector2(1,1);content.pivot=new Vector2(0,1);
+        content.sizeDelta=new Vector2(0,content.sizeDelta.y);content.anchoredPosition=Vector2.zero;
+        var scroll=panel.GetComponent<UnityEngine.UI.ScrollRect>();
+        if(scroll) scroll.scrollSensitivity=RowHeight*1.5f;
+
+        // Title bar: dragging it moves the window.
+        Color32 barColor=new Color32(241,245,250,255);
+        var bar=Child("TitleBar",panel,new Vector2(0,1),new Vector2(1,1),new Vector2(1,-TitleHeight),new Vector2(-1,-1));
+        // Rounded at the top like the window; the lower half is squared off by a plain strip.
+        var barFill=Child("SquareBottom",bar,Vector2.zero,new Vector2(1,.5f),Vector2.zero,Vector2.zero);
+        var fill=barFill.gameObject.AddComponent<UnityEngine.UI.Image>();fill.color=barColor;fill.raycastTarget=false;
+        var barImage=bar.gameObject.AddComponent<SkillSyncRoundedGraphic>();barImage.color=barColor;barImage.borderWidth=0;barImage.radius=7;
+        bar.gameObject.AddComponent<SkillSyncPickerWindowHandle>().Bind(this,Vector2.zero);
+        var divider=Child("Divider",bar,new Vector2(0,0),new Vector2(1,0),new Vector2(0,0),new Vector2(0,1));
+        divider.gameObject.AddComponent<UnityEngine.UI.Image>().color=Line;
+        divider.GetComponent<UnityEngine.UI.Image>().raycastTarget=false;
+        title=Label("Title",bar,15,Ink,FontStyles.Bold);
+        title.rectTransform.offsetMin=new Vector2(14,0);title.rectTransform.offsetMax=new Vector2(-48,0);
+        var close=SmallButton("Close",bar,"×",18,()=>Close());
+        var closeRect=(RectTransform)close.transform;
+        closeRect.anchorMin=closeRect.anchorMax=closeRect.pivot=new Vector2(1,.5f);
+        closeRect.anchoredPosition=new Vector2(-6,0);closeRect.sizeDelta=new Vector2(32,32);
+        // The 3D pick is a button of its own beside the search; it closes the window and waits for a click in the 3D view.
+        float searchTop=TitleHeight+8;
+        var pick=SmallButton("PickInView",panel,"画面から直接選ぶ",13,()=>{var start=eyedropper;Close();start?.Invoke();});
+        var pickRect=(RectTransform)pick.transform;
+        pickRect.anchorMin=pickRect.anchorMax=pickRect.pivot=new Vector2(1,1);
+        pickRect.anchoredPosition=new Vector2(-8,-searchTop);pickRect.sizeDelta=new Vector2(PickWidth,SearchHeight);
+        var pickBackground=pick.GetComponent<SkillSyncRoundedGraphic>();
+        pickBackground.color=Blue;pickBackground.borderColor=Blue;pickBackground.radius=8;
+        var pickColors=pick.colors;pickColors.normalColor=Color.white;pickColors.highlightedColor=new Color(.85f,.9f,1f);pickColors.pressedColor=new Color(.7f,.8f,1f);pickColors.selectedColor=Color.white;pick.colors=pickColors;
+        var pickText=pick.GetComponentInChildren<TMP_Text>();
+        pickText.color=Color.white;pickText.fontStyle=FontStyles.Bold;
+        pickText.enableAutoSizing=true;pickText.fontSizeMin=10;pickText.fontSizeMax=13;
+
+        // Under the search: the match count.
+        float toolsTop=TitleHeight+8+SearchHeight+6;
+        var tools=Child("Tools",panel,new Vector2(0,1),new Vector2(1,1),new Vector2(8,-(toolsTop+ToolsHeight)),new Vector2(-8,-toolsTop));
+        count=Label("Count",tools,12,Muted,FontStyles.Normal);
+        count.alignment=TextAlignmentOptions.MidlineRight;
+        count.rectTransform.offsetMin=new Vector2(4,0);count.rectTransform.offsetMax=new Vector2(-4,0);
+        count.overflowMode=TextOverflowModes.Ellipsis;
+
+        // Resize from every edge and corner; the bottom-right corner also shows a grip.
+        const float edge=6, corner=16;
+        void Handle(string name,Vector2 side,Vector2 min,Vector2 max,Vector2 offsetMin,Vector2 offsetMax)
+        {
+            var r=Child(name,panel,min,max,offsetMin,offsetMax);
+            var image=r.gameObject.AddComponent<UnityEngine.UI.Image>();image.color=Color.clear;
+            r.gameObject.AddComponent<SkillSyncPickerWindowHandle>().Bind(this,side);
+        }
+        Handle("ResizeLeft",new Vector2(-1,0),new Vector2(0,0),new Vector2(0,1),new Vector2(-edge,corner),new Vector2(edge,-corner));
+        Handle("ResizeRight",new Vector2(1,0),new Vector2(1,0),new Vector2(1,1),new Vector2(-edge,corner),new Vector2(edge,-corner));
+        Handle("ResizeTop",new Vector2(0,1),new Vector2(0,1),new Vector2(1,1),new Vector2(corner,-edge),new Vector2(-corner,edge));
+        Handle("ResizeBottom",new Vector2(0,-1),new Vector2(0,0),new Vector2(1,0),new Vector2(corner,-edge),new Vector2(-corner,edge));
+        Handle("ResizeTopLeft",new Vector2(-1,1),new Vector2(0,1),new Vector2(0,1),new Vector2(-edge,-corner),new Vector2(corner,edge));
+        Handle("ResizeTopRight",new Vector2(1,1),new Vector2(1,1),new Vector2(1,1),new Vector2(-corner,-corner),new Vector2(edge,edge));
+        Handle("ResizeBottomLeft",new Vector2(-1,-1),new Vector2(0,0),new Vector2(0,0),new Vector2(-edge,-edge),new Vector2(corner,corner));
+        Handle("ResizeBottomRight",new Vector2(1,-1),new Vector2(1,0),new Vector2(1,0),new Vector2(-corner-6,-edge),new Vector2(edge,corner+6));
+        var grip=panel.Find("ResizeBottomRight");
+        for(int column=0;column<3;column++) for(int row=0;column+row<3;row++)
+        {
+            var dot=Child("Dot",grip,new Vector2(1,0),new Vector2(1,0),Vector2.zero,Vector2.zero);
+            dot.pivot=new Vector2(1,0);dot.sizeDelta=new Vector2(3,3);
+            dot.anchoredPosition=new Vector2(-edge-4-column*5,edge+4+row*5);
+            var image=dot.gameObject.AddComponent<UnityEngine.UI.Image>();image.color=Muted;image.raycastTarget=false;
+        }
+    }
+    static RectTransform Child(string name,Transform parent,Vector2 anchorMin,Vector2 anchorMax,Vector2 offsetMin,Vector2 offsetMax)
+    {
+        var r=(RectTransform)new GameObject(name,typeof(RectTransform)).transform;
+        r.SetParent(parent,false);
+        r.anchorMin=anchorMin;r.anchorMax=anchorMax;r.pivot=new Vector2(.5f,.5f);
+        r.offsetMin=offsetMin;r.offsetMax=offsetMax;
+        return r;
+    }
+    TMP_Text Label(string name,Transform parent,float size,Color color,FontStyles style)
+    {
+        var text=new GameObject(name,typeof(RectTransform),typeof(TextMeshProUGUI)).GetComponent<TextMeshProUGUI>();
+        text.transform.SetParent(parent,false);
+        text.rectTransform.anchorMin=Vector2.zero;text.rectTransform.anchorMax=Vector2.one;
+        text.rectTransform.offsetMin=text.rectTransform.offsetMax=Vector2.zero;
+        text.font=instruction.font;text.fontSharedMaterial=instruction.fontSharedMaterial;
+        text.fontSize=size;text.color=color;text.fontStyle=style;
+        text.alignment=TextAlignmentOptions.MidlineLeft;text.richText=false;text.raycastTarget=false;
+        text.textWrappingMode=TextWrappingModes.NoWrap;text.overflowMode=TextOverflowModes.Ellipsis;
+        return text;
+    }
+    UnityEngine.UI.Button SmallButton(string name,Transform parent,string caption,float size,Action click)
+    {
+        var r=Child(name,parent,Vector2.zero,Vector2.zero,Vector2.zero,Vector2.zero);
+        var background=r.gameObject.AddComponent<SkillSyncRoundedGraphic>();
+        background.color=Color.white;background.borderColor=Line;background.borderWidth=1;background.radius=6;
+        var button=r.gameObject.AddComponent<UnityEngine.UI.Button>();button.targetGraphic=background;
+        var colors=button.colors;colors.highlightedColor=new Color32(234,242,255,255);colors.pressedColor=new Color32(210,226,250,255);colors.selectedColor=Color.white;button.colors=colors;
+        var text=Label("Label",r,size,Ink,FontStyles.Normal);
+        text.alignment=TextAlignmentOptions.Midline;text.text=caption;
+        button.onClick.AddListener(()=>click());
+        return button;
+    }
+    void AddTip(GameObject target,string text)
+    {
+        var tip=target.GetComponent<SkillSyncHoverTip>();
+        if(!tip) tip=target.AddComponent<SkillSyncHoverTip>();
+        tip.text=text;tip.font=instruction.font;
+    }
+
+    void Update()
+    {
+        if(!IsOpen) return;
+#if ENABLE_LEGACY_INPUT_MANAGER
+        if(!string.IsNullOrEmpty(Input.compositionString)) compositionFrame=Time.frameCount;
+#endif
+        // Keys that belong to the IME (choosing a conversion) never move the list.
+        if(Time.frameCount-compositionFrame<=2) return;
+        int step=VerticalKey();
+        if(step!=0 && navRows.Count>0)
+        {
+            int next=keyIndex<0?(step>0?0:navRows.Count-1):Mathf.Clamp(keyIndex+step,0,navRows.Count-1);
+            SetKeyIndex(next);
+        }
+        else if(keyIndex>=0 && keyIndex<navRows.Count && ConfirmPressedThisFrame())
+        {
+            var row=navRows[keyIndex];
+            Close();row.action();
+        }
+    }
+    // A press anywhere outside the window closes it. LateUpdate: the controller has already used a press on a part in the 3D view.
+    void LateUpdate()
+    {
+        if(!IsOpen || !EditInput.LeftPressedThisFrame() || OverPanel(EditInput.MousePosition)) return;
+        if(anchor && RectTransformUtility.RectangleContainsScreenPoint(anchor,EditInput.MousePosition)) closedOnAnchorAt=Time.unscaledTime;
+        Close();
+    }
+    static int VerticalKey()
+    {
+#if ENABLE_LEGACY_INPUT_MANAGER
+        return Input.GetKeyDown(KeyCode.DownArrow)?1:Input.GetKeyDown(KeyCode.UpArrow)?-1:0;
+#elif ENABLE_INPUT_SYSTEM
+        var keyboard=Keyboard.current;
+        if(keyboard==null) return 0;
+        return keyboard.downArrowKey.wasPressedThisFrame?1:keyboard.upArrowKey.wasPressedThisFrame?-1:0;
+#else
+        return 0;
+#endif
+    }
+    void SetKeyIndex(int index)
+    {
+        if(keyIndex>=0 && keyIndex<navRows.Count) Paint(navRows[keyIndex],false);
+        keyIndex=index;
+        if(index<0 || index>=navRows.Count) return;
+        var row=navRows[index];
+        Paint(row,true);
+        ShowCandidate(row.candidate,true);ScrollTo(row,false);
+    }
+    static void Paint(NavRow row,bool focused)
+    {
+        if(!row.background) return;
+        row.background.color=focused?new Color32(240,245,255,255):row.color;
+        row.background.borderColor=focused?Blue:row.border;
+        row.background.borderWidth=focused?2:row.borderWidth;
+        row.background.SetVerticesDirty();
+    }
+    // Brings the row of a part into view: centred when the window opens, only as far as needed while moving with ↑↓.
+    void ScrollTo(NavRow row,bool centre)
+    {
+        if(row==null) return;
+        UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(content);
+        var viewport=(RectTransform)content.parent;
+        var rect=(RectTransform)row.button.transform;
+        var corners=new Vector3[4];
+        rect.GetWorldCorners(corners);
+        float top=-content.InverseTransformPoint(corners[1]).y, bottom=-content.InverseTransformPoint(corners[0]).y;
+        float view=viewport.rect.height, offset=content.anchoredPosition.y;
+        if(centre) offset=top-view*.5f+RowHeight*.5f;
+        else if(top<offset) offset=top;
+        else if(bottom>offset+view) offset=bottom-view;
+        content.anchoredPosition=new Vector2(content.anchoredPosition.x,Mathf.Clamp(offset,0,Mathf.Max(0,content.rect.height-view)));
     }
 
     void BuildTree()
@@ -217,14 +492,14 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
     {
         var viewport=(RectTransform)content.parent;
         viewport.anchorMin=Vector2.zero;viewport.anchorMax=Vector2.one;
-        viewport.offsetMin=new Vector2(6,6);viewport.offsetMax=new Vector2(-6,-(SearchHeight+14));
+        viewport.offsetMin=new Vector2(6,10);viewport.offsetMax=new Vector2(-6,-(TitleHeight+8+SearchHeight+6+ToolsHeight+6));
         if(search) return;
         var go=new GameObject("Search",typeof(RectTransform),typeof(SkillSyncRoundedGraphic));
         go.SetActive(false);
         go.transform.SetParent(panel,false);
         var rect=(RectTransform)go.transform;
         rect.anchorMin=new Vector2(0,1);rect.anchorMax=new Vector2(1,1);rect.pivot=new Vector2(.5f,1);
-        rect.offsetMin=new Vector2(8,-(SearchHeight+8));rect.offsetMax=new Vector2(-8,-8);
+        rect.offsetMin=new Vector2(8,-(TitleHeight+8+SearchHeight));rect.offsetMax=new Vector2(-(8+PickWidth+8),-(TitleHeight+8));
         var background=go.GetComponent<SkillSyncRoundedGraphic>();
         background.color=Color.white;background.borderColor=Line;background.radius=8;
         var area=new GameObject("TextArea",typeof(RectTransform),typeof(UnityEngine.UI.RectMask2D));
@@ -239,7 +514,7 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
             text.rectTransform.anchorMin=Vector2.zero;text.rectTransform.anchorMax=Vector2.one;
             text.rectTransform.offsetMin=text.rectTransform.offsetMax=Vector2.zero;
             text.font=instruction.font;text.fontSharedMaterial=instruction.fontSharedMaterial;
-            text.fontSize=14;text.color=color;text.fontStyle=style;text.text=value;
+            text.fontSize=15;text.color=color;text.fontStyle=style;text.text=value;
             text.alignment=TextAlignmentOptions.MidlineLeft;text.richText=false;text.raycastTarget=false;
             text.textWrappingMode=TextWrappingModes.NoWrap;
             return text;
@@ -252,7 +527,7 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
         search.onFocusSelectAll=false;
         // The text shows tags as typed (richText off), so the field must not wrap the IME composition in <u>…</u>.
         search.richText=false;
-        search.onValueChanged.AddListener(_=>{forcedClosed.Clear();Rebuild(false);});
+        search.onValueChanged.AddListener(_=>{forcedClosed.Clear();keyIndex=-1;Rebuild(true);});
         go.SetActive(true);
     }
 
@@ -263,6 +538,8 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
         float scrollY=content.anchoredPosition.y;
         foreach(var row in rows) {row.SetActive(false);Destroy(row);}
         rows.Clear();
+        PlacedObject keyed=keyIndex>=0 && keyIndex<navRows.Count?navRows[keyIndex].candidate:null;
+        navRows.Clear();keyIndex=-1;
         string term=search?search.text.Trim():"";
         var keep=new HashSet<PlacedObject>();
         var searchOpen=new HashSet<PlacedObject>();
@@ -278,17 +555,13 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
                     if(placed && children.ContainsKey(placed) && labels.ContainsKey(placed)) {keep.Add(placed);searchOpen.Add(placed);}
                 }
             }
-        AddRow("3D画面でクリックして選ぶ",0,null,false,false,false,eyedropper,null,null,true);
-        StyleViewPickRow(rows[rows.Count-1]);
-        AddRow("リストを開いたまま3D画面の部品をクリックしても選べます",0,null,false,true,false,null,null);
-        StyleViewPickHint(rows[rows.Count-1]);
         var suggested=term.Length==0 && string.IsNullOrEmpty(currentId) && !string.IsNullOrEmpty(suggestedId) && suggestedId!=excludedId?all.FirstOrDefault(o=>o.Id==suggestedId):null;
         if(suggested && labels.TryGetValue(suggested,out var suggestedLabel))
         {
             string id=suggested.Id;
             AddRow("選択中の部品：「"+suggestedLabel+"」",0,null,false,false,false,()=>choose(id),suggested,null,true);
         }
-        int shown=0;
+        int shown=0, matched=0;
         void Emit(PlacedObject o,int depth)
         {
             if(term.Length>0 && !keep.Contains(o)) return;
@@ -296,61 +569,66 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
             bool open=has && (expanded.Contains(o) || (term.Length>0 && searchOpen.Contains(o))) && !forcedClosed.Contains(o);
             bool excluded=o.Id==excludedId && !string.IsNullOrEmpty(excludedId);
             var id=o.Id;
-            AddRow(labels[o]+(excluded?"（もう一方の対象）":""),depth,has?(open?"▼":"▶"):null,o.Id==currentId,excluded,true,
-                excluded?null:(Action)(()=>choose(id)),o,has?(Action)(()=>Toggle(o,open)):null);
+            bool hit=term.Length>0 && Matches(o,term);
+            if(hit) matched++;
+            AddRow(labels[o]+(excluded?"（もう一方の対象）":""),depth,has?(open?"open":"closed"):null,o.Id==currentId,excluded,true,
+                excluded?null:(Action)(()=>choose(id)),o,has?(Action)(()=>Toggle(o,open)):null,false,hit?term:null,has?kids.Count:0);
             shown++;
             if(open) foreach(var child in kids) Emit(child,depth+1);
         }
         foreach(var root in roots) Emit(root,0);
         if(shown==0) AddRow("「"+term+"」に一致する部品はありません",0,null,false,true,false,null,null);
+        if(count) count.text=term.Length>0?"一致 "+matched+" 件":all.Length+" 個の部品";
         UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(content);
         var viewport=(RectTransform)content.parent;
         content.anchoredPosition=new Vector2(0,resetScroll?0:Mathf.Clamp(scrollY,0,Mathf.Max(0,content.rect.height-viewport.rect.height)));
+        // Opening or closing a group keeps the ↑↓ position on the same part.
+        if(keyed) {int again=navRows.FindIndex(r=>r.candidate==keyed);if(again>=0) {keyIndex=again;Paint(navRows[again],true);}}
     }
 
-    // The 3D pick is the main way to choose a part, so it stands out as a filled button above the tree.
-    static void StyleViewPickRow(GameObject row)
+    // The matching part of a name stands out; everything else is shown literally.
+    static string Highlight(string label,string term)
     {
-        var background=row.GetComponent<SkillSyncRoundedGraphic>();
-        if(background) {background.color=Blue;background.borderColor=Blue;background.borderWidth=1;background.radius=8;}
-        var text=row.GetComponentInChildren<TMP_Text>();
-        text.color=Color.white;text.fontStyle=FontStyles.Bold;
-        text.alignment=TextAlignmentOptions.Midline;
-        text.rectTransform.anchoredPosition=new Vector2(8,0);
-        text.rectTransform.sizeDelta=new Vector2(PanelWidth-12-16,RowHeight);
-    }
-    static void StyleViewPickHint(GameObject row)
-    {
-        var layout=row.GetComponent<UnityEngine.UI.LayoutElement>();
-        if(layout) layout.preferredHeight=24;
-        var text=row.GetComponentInChildren<TMP_Text>();
-        text.fontSize=Mathf.Min(text.fontSize,12);
-        text.alignment=TextAlignmentOptions.Midline;
-        text.rectTransform.anchoredPosition=new Vector2(8,0);
-        text.rectTransform.sizeDelta=new Vector2(PanelWidth-12-16,24);
-        text.textWrappingMode=TextWrappingModes.NoWrap;
-        text.overflowMode=TextOverflowModes.Ellipsis;
+        int at=label.IndexOf(term,StringComparison.CurrentCultureIgnoreCase);
+        if(at<0) return null;
+        string Plain(string value)=>value.Length==0?"":"<noparse>"+value+"</noparse>";
+        return Plain(label.Substring(0,at))+"<mark=#FFC83D66><b>"+Plain(label.Substring(at,term.Length))+"</b></mark>"+Plain(label.Substring(at+term.Length));
     }
 
+    static void Stretch(RectTransform rect,float left,float right)
+    {
+        rect.anchorMin=Vector2.zero;rect.anchorMax=Vector2.one;rect.pivot=new Vector2(0,.5f);
+        rect.offsetMin=new Vector2(left,0);rect.offsetMax=new Vector2(-right,0);
+    }
     void Toggle(PlacedObject o,bool wasOpen)
     {
+        toggled=o;toggledFrom=wasOpen?-90:0; // the chevron of the rebuilt row turns from its old direction
         if(wasOpen) {expanded.Remove(o);forcedClosed.Add(o);}
         else {forcedClosed.Remove(o);expanded.Add(o);}
         Rebuild(false);
+        FocusSearch(); // ↑↓ keep working in the list (and never reach the 3D view)
     }
 
-    void AddRow(string label,int depth,string arrow,bool current,bool disabled,bool indentLeaf,Action action,PlacedObject candidate,Action toggle=null,bool accent=false)
+    PlacedObject toggled;
+    float toggledFrom;
+    static readonly Color32 GuideLine=new Color32(214,221,232,255), LeafDot=new Color32(170,182,200,255),
+        ExpanderClosed=new Color32(226,237,255,255), ExpanderBorder=new Color32(160,192,240,255);
+    // state: "open" / "closed" for a group, null for a single part.
+    void AddRow(string label,int depth,string state,bool current,bool disabled,bool indentLeaf,Action action,PlacedObject candidate,Action toggle=null,bool accent=false,string highlight=null,int childCount=0)
     {
         var row=Instantiate(template,content);row.gameObject.SetActive(true);
         rows.Add(row.gameObject);
         var layout=row.GetComponent<UnityEngine.UI.LayoutElement>();
         if(layout) layout.preferredHeight=RowHeight;
-        float left=indentLeaf?8+depth*Indent+24:12;
+        float iconX=6+depth*Indent;
+        float left=indentLeaf?iconX+Expander+8:12;
         var text=row.GetComponentInChildren<TMP_Text>();
-        text.text=label;
+        string marked=highlight!=null?Highlight(label,highlight):null;
+        text.richText=marked!=null;
+        text.text=marked??label;
         text.color=disabled?Muted:accent?Blue:Ink;
-        text.rectTransform.anchoredPosition=new Vector2(left,0);
-        text.rectTransform.sizeDelta=new Vector2(PanelWidth-12-left-8,RowHeight);
+        // Tree rows keep room on the right for the 見る button shown on hover.
+        Stretch(text.rectTransform,left,candidate && indentLeaf?LookWidth+12+(childCount>0?BadgeWidth+6:0):8);
         text.fontStyle=!disabled && depth==0 && indentLeaf?FontStyles.Bold:FontStyles.Normal;
         var background=row.GetComponent<SkillSyncRoundedGraphic>();
         if(background)
@@ -362,23 +640,76 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
         }
         row.interactable=!disabled && action!=null;
         if(action!=null) row.onClick.AddListener(()=>{Close();action();});
-        if(candidate) row.gameObject.AddComponent<SkillSyncObjectCandidateItem>().Bind(this,candidate);
-        if(arrow==null || toggle==null) return;
-        var go=new GameObject("Toggle",typeof(RectTransform),typeof(UnityEngine.UI.Image),typeof(UnityEngine.UI.Button));
-        go.transform.SetParent(row.transform,false);
-        var rect=(RectTransform)go.transform;
-        rect.anchorMin=rect.anchorMax=rect.pivot=new Vector2(0,1);
-        rect.anchoredPosition=new Vector2(4+depth*Indent,0);rect.sizeDelta=new Vector2(28,RowHeight);
-        var hit=go.GetComponent<UnityEngine.UI.Image>();hit.color=Color.clear;
-        go.GetComponent<UnityEngine.UI.Button>().targetGraphic=hit;
-        go.GetComponent<UnityEngine.UI.Button>().onClick.AddListener(()=>toggle());
-        var glyph=new GameObject("Glyph",typeof(RectTransform),typeof(TextMeshProUGUI)).GetComponent<TextMeshProUGUI>();
-        glyph.transform.SetParent(rect,false);
-        glyph.rectTransform.anchorMin=Vector2.zero;glyph.rectTransform.anchorMax=Vector2.one;
-        glyph.rectTransform.offsetMin=glyph.rectTransform.offsetMax=Vector2.zero;
-        glyph.font=instruction.font;glyph.fontSharedMaterial=instruction.fontSharedMaterial;
-        glyph.fontSize=11;glyph.color=Muted;glyph.text=arrow;glyph.alignment=TextAlignmentOptions.Midline;
-        glyph.richText=false;glyph.raycastTarget=false;
+        if(action!=null && candidate) navRows.Add(new NavRow{button=row,background=background,color=background?background.color:Color.white,
+            border=background?background.borderColor:Color.clear,borderWidth=background?background.borderWidth:0,candidate=candidate,action=action,tree=indentLeaf});
+        GameObject look=null;
+        if(candidate && indentLeaf) look=LookButton(row.transform,candidate);
+        if(candidate) row.gameObject.AddComponent<SkillSyncObjectCandidateItem>().Bind(this,candidate,look);
+        if(!indentLeaf) return;
+        // Guide lines down from each enclosing group's button show what is inside what.
+        for(int level=0;level<depth;level++)
+        {
+            var guide=Child("Guide",row.transform,new Vector2(0,0),new Vector2(0,1),Vector2.zero,Vector2.zero);
+            guide.pivot=new Vector2(.5f,.5f);guide.sizeDelta=new Vector2(1,0);
+            guide.anchoredPosition=new Vector2(6+level*Indent+Expander*.5f,0);
+            var line=guide.gameObject.AddComponent<UnityEngine.UI.Image>();line.color=GuideLine;line.raycastTarget=false;
+        }
+        var slot=Child(state!=null?"Expander":"Leaf",row.transform,new Vector2(0,.5f),new Vector2(0,.5f),Vector2.zero,Vector2.zero);
+        slot.pivot=new Vector2(0,.5f);slot.anchoredPosition=new Vector2(iconX,0);
+        if(state==null)
+        {
+            // A single part: a small dot where a group has its button, so every row starts the same way.
+            slot.anchoredPosition=new Vector2(iconX+Expander*.5f-3,0);slot.sizeDelta=new Vector2(6,6);
+            var dot=slot.gameObject.AddComponent<SkillSyncRoundedGraphic>();
+            dot.color=LeafDot;dot.borderWidth=0;dot.radius=3;dot.raycastTarget=false;
+            return;
+        }
+        // A group: a button that looks pressable (tinted, bordered) with a chevron, right = closed, down = open
+        // (the common tree convention); open groups are filled so open and closed differ at a glance.
+        bool open=state=="open";
+        if(open)
+        {
+            var stub=Child("Guide",row.transform,new Vector2(0,0),new Vector2(0,.5f),Vector2.zero,Vector2.zero);
+            stub.pivot=new Vector2(.5f,.5f);stub.sizeDelta=new Vector2(1,0);stub.anchoredPosition=new Vector2(iconX+Expander*.5f,0);
+            var line=stub.gameObject.AddComponent<UnityEngine.UI.Image>();line.color=GuideLine;line.raycastTarget=false;
+            stub.SetAsFirstSibling();
+        }
+        slot.sizeDelta=new Vector2(Expander,Expander);
+        var chip=slot.gameObject.AddComponent<SkillSyncRoundedGraphic>();
+        chip.color=open?Blue:ExpanderClosed;chip.borderColor=open?Blue:ExpanderBorder;chip.borderWidth=1;chip.radius=6;
+        var button=slot.gameObject.AddComponent<UnityEngine.UI.Button>();button.targetGraphic=chip;
+        var colors=button.colors;colors.highlightedColor=new Color(.82f,.88f,1f);colors.pressedColor=new Color(.65f,.75f,.95f);colors.selectedColor=Color.white;button.colors=colors;
+        button.onClick.AddListener(()=>toggle());
+        var mark=Child("Chevron",slot,new Vector2(.5f,.5f),new Vector2(.5f,.5f),Vector2.zero,Vector2.zero);
+        mark.sizeDelta=new Vector2(10,10);
+        var chevron=mark.gameObject.AddComponent<SkillSyncChevron>();
+        chevron.color=open?Color.white:(Color)Blue;chevron.raycastTarget=false;
+        chevron.Turn(candidate==toggled?toggledFrom:open?-90:0,open?-90:0);
+        if(candidate==toggled) toggled=null;
+        // How many parts are inside, like a folder's count.
+        var badge=Child("Count",row.transform,new Vector2(1,.5f),new Vector2(1,.5f),Vector2.zero,Vector2.zero);
+        badge.pivot=new Vector2(1,.5f);badge.anchoredPosition=new Vector2(-(LookWidth+12),0);badge.sizeDelta=new Vector2(BadgeWidth,20);
+        var pill=badge.gameObject.AddComponent<SkillSyncRoundedGraphic>();
+        pill.color=new Color32(238,241,246,255);pill.borderWidth=0;pill.radius=10;pill.raycastTarget=false;
+        var number=Label("Number",badge,12,Muted,FontStyles.Bold);
+        number.alignment=TextAlignmentOptions.Midline;number.text=childCount.ToString();
+    }
+
+    // Turns the camera to the part without choosing it, so a small or hidden part can be checked before it is set.
+    GameObject LookButton(Transform row,PlacedObject candidate)
+    {
+        var button=SmallButton("Look",row,"見る",12,()=>
+        {
+            var camera=FindFirstObjectByType<EditorCameraController>();
+            if(camera!=null && camera.FocusObject(candidate)) ShowCandidate(candidate,true);
+            FocusSearch();
+        });
+        var rect=(RectTransform)button.transform;
+        rect.anchorMin=rect.anchorMax=rect.pivot=new Vector2(1,.5f);
+        rect.anchoredPosition=new Vector2(-6,0);rect.sizeDelta=new Vector2(LookWidth,RowHeight-8);
+        AddTip(button.gameObject,"視点をこの部品に合わせる");
+        button.gameObject.SetActive(false);
+        return button.gameObject;
     }
 
     // ---- 3D view picking banner ----
@@ -437,11 +768,14 @@ public sealed class SkillSyncObjectPicker : MonoBehaviour
         }
         if(picking.activeSelf) UpdateBanner();
     }
-    public void ShowCandidate(PlacedObject candidate)
+    public void ShowCandidate(PlacedObject candidate) => ShowCandidate(candidate,false);
+    // emphasized: from the list, where the eye is away from the 3D view (pulsing fill, frame, name beside the part).
+    public void ShowCandidate(PlacedObject candidate,bool emphasized)
     {
         if(!candidate) {ClearPreview();return;}
         if(!preview) preview=gameObject.AddComponent<ObjectCandidatePreview>();
-        preview.Show(candidate,PathLabel(candidate),instruction.font);
+        if(emphasized) preview.ShowEmphasized(candidate,PathLabel(candidate),instruction.font);
+        else preview.Show(candidate,PathLabel(candidate),instruction.font);
     }
     public void ClearPreview() {if(preview) preview.Clear();}
     void OnDisable() {ClearPreview();if(provisionalPreview) provisionalPreview.Clear();Provisional=null;}
@@ -451,8 +785,58 @@ public sealed class SkillSyncObjectCandidateItem : MonoBehaviour, IPointerEnterH
 {
     SkillSyncObjectPicker picker;
     PlacedObject candidate;
-    public void Bind(SkillSyncObjectPicker owner,PlacedObject target) {picker=owner;candidate=target;}
-    public void OnPointerEnter(PointerEventData data) {if(picker) picker.ShowCandidate(candidate);}
-    public void OnPointerExit(PointerEventData data) {if(picker) picker.ClearPreview();}
+    GameObject look;
+    public void Bind(SkillSyncObjectPicker owner,PlacedObject target,GameObject lookButton=null) {picker=owner;candidate=target;look=lookButton;}
+    public void OnPointerEnter(PointerEventData data) {if(picker) picker.ShowCandidate(candidate,true);if(look) look.SetActive(true);}
+    public void OnPointerExit(PointerEventData data) {if(picker) picker.ClearPreview();if(look) look.SetActive(false);}
     void OnDisable() {if(picker) picker.ClearPreview();}
+}
+
+// Title bar (side 0,0) moves the target window; edges and corners resize it. The place is remembered.
+public sealed class SkillSyncPickerWindowHandle : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler
+{
+    SkillSyncObjectPicker picker;
+    Vector2 side;
+    public void Bind(SkillSyncObjectPicker owner,Vector2 edge) {picker=owner;side=edge;}
+    public void OnBeginDrag(PointerEventData data) {}
+    public void OnDrag(PointerEventData data) {if(picker) picker.DragWindow(side,data);}
+    public void OnEndDrag(PointerEventData data) {if(picker) picker.SaveWindow();}
+}
+
+// A stroked chevron pointing right; turned -90° it points down. Turn() animates the change of direction.
+public sealed class SkillSyncChevron : UnityEngine.UI.MaskableGraphic
+{
+    public float thickness = 2.2f;
+    float from, to, started = -1;
+    public void Turn(float fromAngle, float toAngle)
+    {
+        from = fromAngle; to = toAngle; started = Time.unscaledTime;
+        rectTransform.localEulerAngles = new Vector3(0, 0, from);
+    }
+    void Update()
+    {
+        if (started < 0) return;
+        float t = Mathf.Clamp01((Time.unscaledTime - started) / 0.15f);
+        rectTransform.localEulerAngles = new Vector3(0, 0, Mathf.Lerp(from, to, 1 - (1 - t) * (1 - t)));
+        if (t >= 1) started = -1;
+    }
+    protected override void OnPopulateMesh(UnityEngine.UI.VertexHelper vh)
+    {
+        vh.Clear();
+        var r = GetPixelAdjustedRect();
+        float w = r.width * .32f, h = r.height * .5f;
+        var c = r.center + new Vector2(w * .5f, 0);
+        Segment(vh, c + new Vector2(-w, h), c);
+        Segment(vh, c, c + new Vector2(-w, -h));
+    }
+    void Segment(UnityEngine.UI.VertexHelper vh, Vector2 a, Vector2 b)
+    {
+        var d = (b - a).normalized;
+        var n = new Vector2(-d.y, d.x) * thickness * .5f;
+        a -= d * thickness * .35f; b += d * thickness * .35f; // overlap at the tip so the corner is closed
+        int i = vh.currentVertCount;
+        vh.AddVert(a - n, color, Vector2.zero); vh.AddVert(a + n, color, Vector2.zero);
+        vh.AddVert(b + n, color, Vector2.zero); vh.AddVert(b - n, color, Vector2.zero);
+        vh.AddTriangle(i, i + 1, i + 2); vh.AddTriangle(i, i + 2, i + 3);
+    }
 }

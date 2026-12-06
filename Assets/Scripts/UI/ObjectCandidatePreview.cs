@@ -26,6 +26,11 @@ public sealed class ObjectCandidatePreview : MonoBehaviour
     float clearedAt;
     string measuredLabel;
     float measuredWidth = -1;
+    // Emphasis (target list hover): pulsing fill, thick line, a frame around the part on screen and its name beside it,
+    // or an arrow at the edge of the 3D view when the part is outside it.
+    bool emphasized;
+    RectTransform marker, markerTag, offscreen;
+    TMP_Text markerText, offscreenText;
 
     void Awake() { properties = new MaterialPropertyBlock(); }
 
@@ -41,10 +46,17 @@ public sealed class ObjectCandidatePreview : MonoBehaviour
     public void Show(PlacedObject candidate, string fullName, TMP_FontAsset font)
     {
         selectionMode = false;
+        emphasized = false;
         if (!outlineCanvas) Build(font);
+        SetMarkerActive(false);
         outline.material = outlineMaterial;
         outlineCanvas.sortingOrder = -30000;
-        if (outlineMaterial) outlineMaterial.SetColor("_OutlineColor", new Color(1, 0.48f, 0.04f, 1));
+        if (outlineMaterial)
+        {
+            outlineMaterial.SetColor("_OutlineColor", new Color(1, 0.48f, 0.04f, 1));
+            outlineMaterial.SetFloat("_Fill", 0);
+            outlineMaterial.SetFloat("_Width", 2);
+        }
         if (mask) outline.texture = mask;
         if (target != candidate)
         {
@@ -56,6 +68,19 @@ public sealed class ObjectCandidatePreview : MonoBehaviour
         outlineCanvas.gameObject.SetActive(target != null);
     }
 
+    // For a list row: the part must be found at a glance in the 3D view, however small, hidden or off screen.
+    public void ShowEmphasized(PlacedObject candidate, string fullName, TMP_FontAsset font)
+    {
+        Show(candidate, fullName, font);
+        emphasized = candidate != null;
+        if (!emphasized) return;
+        labelCanvas.gameObject.SetActive(false); // the name goes beside the part instead of the pointer
+        EnsureMarker(font);
+        markerText.text = fullName;
+        offscreenText.font = markerText.font;
+        if (outlineMaterial) outlineMaterial.SetFloat("_Width", 4);
+    }
+
     // One shared pair of textures for the entire selection, not one per object.
     public void ShowSelection(IReadOnlyList<PlacedObject> selected)
     {
@@ -64,6 +89,9 @@ public sealed class ObjectCandidatePreview : MonoBehaviour
         bool changed = !selectionMode || selection.Count != selected.Count;
         for (int i = 0; !changed && i < selected.Count; i++) changed = selection[i] != selected[i];
         selectionMode = true;
+        emphasized = false;
+        SetMarkerActive(false);
+        if (outlineMaterial) { outlineMaterial.SetFloat("_Fill", 0); outlineMaterial.SetFloat("_Width", 2); }
         if (changed)
         {
             selection.Clear();
@@ -88,6 +116,8 @@ public sealed class ObjectCandidatePreview : MonoBehaviour
         if (target) clearedAt = Time.unscaledTime;
         target = null;
         renderers = null;
+        emphasized = false;
+        SetMarkerActive(false);
         selection.Clear();
         selectionRenderers.Clear();
         if (outlineCanvas) outlineCanvas.gameObject.SetActive(false);
@@ -131,6 +161,130 @@ public sealed class ObjectCandidatePreview : MonoBehaviour
         label.rectTransform.offsetMax = new Vector2(-12, -8);
     }
 
+    void EnsureMarker(TMP_FontAsset font)
+    {
+        if (marker) return;
+        var orange = new Color(1, 0.48f, 0.04f, 1);
+        // Under the rest of the UI (same canvas as the outline), so it never covers the panels.
+        marker = new GameObject("Candidate frame", typeof(RectTransform)).GetComponent<RectTransform>();
+        marker.SetParent(outlineCanvas.transform, false);
+        marker.anchorMin = marker.anchorMax = Vector2.zero;
+        marker.pivot = Vector2.zero;
+        for (int i = 0; i < 4; i++)
+        {
+            var bar = new GameObject("Edge", typeof(RectTransform), typeof(Image)).GetComponent<RectTransform>();
+            bar.SetParent(marker, false);
+            bool horizontal = i < 2;
+            float side = i % 2 == 0 ? 0 : 1;
+            bar.anchorMin = horizontal ? new Vector2(0, side) : new Vector2(side, 0);
+            bar.anchorMax = horizontal ? new Vector2(1, side) : new Vector2(side, 1);
+            bar.pivot = horizontal ? new Vector2(0.5f, side) : new Vector2(side, 0.5f);
+            bar.sizeDelta = horizontal ? new Vector2(0, 3) : new Vector2(3, 0);
+            var image = bar.GetComponent<Image>();
+            image.color = orange;
+            image.raycastTarget = false;
+        }
+        markerTag = Tag("Candidate name", marker, font, out markerText);
+        markerTag.anchorMin = markerTag.anchorMax = new Vector2(0, 1);
+        markerTag.pivot = new Vector2(0, 0);
+        markerTag.anchoredPosition = new Vector2(0, 4);
+        offscreen = Tag("Candidate off screen", outlineCanvas.transform, font, out offscreenText);
+        offscreen.anchorMin = offscreen.anchorMax = Vector2.zero;
+        offscreen.pivot = new Vector2(0.5f, 0.5f);
+        SetMarkerActive(false);
+    }
+
+    static RectTransform Tag(string name, Transform parent, TMP_FontAsset font, out TMP_Text text)
+    {
+        var rect = new GameObject(name, typeof(RectTransform), typeof(Image)).GetComponent<RectTransform>();
+        rect.SetParent(parent, false);
+        var image = rect.GetComponent<Image>();
+        image.color = new Color(1, 0.48f, 0.04f, 1);
+        image.raycastTarget = false;
+        text = new GameObject("Text", typeof(RectTransform), typeof(TextMeshProUGUI)).GetComponent<TMP_Text>();
+        text.transform.SetParent(rect, false);
+        text.font = font ? font : TMP_Settings.defaultFontAsset;
+        text.fontSize = 15;
+        text.fontStyle = FontStyles.Bold;
+        text.color = Color.white;
+        text.richText = false;
+        text.raycastTarget = false;
+        text.textWrappingMode = TMPro.TextWrappingModes.NoWrap;
+        text.alignment = TextAlignmentOptions.Midline;
+        text.rectTransform.anchorMin = Vector2.zero;
+        text.rectTransform.anchorMax = Vector2.one;
+        text.rectTransform.offsetMin = new Vector2(8, 2);
+        text.rectTransform.offsetMax = new Vector2(-8, -2);
+        return rect;
+    }
+
+    void SetMarkerActive(bool frame, bool away = false)
+    {
+        if (marker && marker.gameObject.activeSelf != frame) marker.gameObject.SetActive(frame);
+        if (offscreen && offscreen.gameObject.activeSelf != away) offscreen.gameObject.SetActive(away);
+    }
+
+    // Screen rectangle of the part from its renderer bounds, in pixels of the overlay canvas.
+    void UpdateMarker()
+    {
+        var camera = EditWorkspace.ResolveCamera();
+        if (!emphasized || !target || !target.gameObject.activeInHierarchy || renderers == null || !camera) { SetMarkerActive(false); return; }
+        if (outlineMaterial) outlineMaterial.SetFloat("_Fill", 0.22f + 0.14f * (0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 6f)));
+        Bounds bounds = default;
+        bool found = false;
+        foreach (var renderer in renderers)
+        {
+            if (!renderer || !renderer.gameObject.activeInHierarchy) continue;
+            if (!found) bounds = renderer.bounds; else bounds.Encapsulate(renderer.bounds);
+            found = true;
+        }
+        if (!found) { SetMarkerActive(false); return; }
+        var view = camera.pixelRect;
+        Vector2 min = new Vector2(float.MaxValue, float.MaxValue), max = new Vector2(float.MinValue, float.MinValue);
+        bool behind = false;
+        for (int i = 0; i < 8; i++)
+        {
+            var corner = bounds.center + Vector3.Scale(bounds.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+            var point = camera.WorldToScreenPoint(corner);
+            if (point.z <= camera.nearClipPlane) { behind = true; continue; }
+            min = Vector2.Min(min, point);
+            max = Vector2.Max(max, point);
+        }
+        var centerPoint = camera.WorldToScreenPoint(bounds.center);
+        bool inView = !behind && max.x >= view.xMin && min.x <= view.xMax && max.y >= view.yMin && min.y <= view.yMax;
+        if (!inView)
+        {
+            // Point from the middle of the 3D view towards the part (mirrored when it is behind the camera).
+            Vector2 middle = view.center, direction = (Vector2)centerPoint - middle;
+            if (centerPoint.z < 0) direction = -direction;
+            if (direction.sqrMagnitude < 1) direction = Vector2.down;
+            string arrow = Mathf.Abs(direction.x) > Mathf.Abs(direction.y) ? direction.x > 0 ? "→" : "←" : direction.y > 0 ? "↑" : "↓";
+            offscreenText.text = arrow + " 画面の外にあります（「見る」で表示）";
+            float width = offscreenText.GetPreferredValues(offscreenText.text).x + 16, height = 28;
+            offscreen.sizeDelta = new Vector2(width, height);
+            float scale = Mathf.Min((view.width * 0.5f - width * 0.5f - 12) / Mathf.Max(1, Mathf.Abs(direction.x)),
+                (view.height * 0.5f - height * 0.5f - 12) / Mathf.Max(1, Mathf.Abs(direction.y)));
+            offscreen.anchoredPosition = middle + direction * Mathf.Max(0, scale);
+            SetMarkerActive(false, true);
+            return;
+        }
+        // Small parts (a nut seen from afar) still get a frame large enough to notice.
+        const float padding = 8, minimum = 36;
+        min -= Vector2.one * padding; max += Vector2.one * padding;
+        var size = max - min;
+        if (size.x < minimum) { min.x -= (minimum - size.x) * 0.5f; size.x = minimum; }
+        if (size.y < minimum) { min.y -= (minimum - size.y) * 0.5f; size.y = minimum; }
+        marker.anchoredPosition = min;
+        marker.sizeDelta = size;
+        markerTag.sizeDelta = new Vector2(Mathf.Min(560, markerText.GetPreferredValues(markerText.text).x + 16), 26);
+        // Keep the name inside the 3D view: below the frame when there is no room above it.
+        float tagTop = min.y + size.y + 4 + 26;
+        markerTag.anchorMin = markerTag.anchorMax = new Vector2(0, tagTop > view.yMax ? 0 : 1);
+        markerTag.pivot = new Vector2(0, tagTop > view.yMax ? 1 : 0);
+        markerTag.anchoredPosition = new Vector2(Mathf.Clamp(0, view.xMin - min.x, Mathf.Max(view.xMin - min.x, view.xMax - min.x - markerTag.sizeDelta.x)), tagTop > view.yMax ? -4 : 4);
+        SetMarkerActive(true);
+    }
+
     static Canvas MakeCanvas(string name, int order)
     {
         var go = new GameObject(name, typeof(RectTransform), typeof(Canvas));
@@ -161,6 +315,7 @@ public sealed class ObjectCandidatePreview : MonoBehaviour
             if (y - size.y < 12) y = pointer.y + size.y + 12;
             panel.anchoredPosition = new Vector2(x, Mathf.Min(y, Screen.height - 12));
         }
+        if (emphasized || (marker && (marker.gameObject.activeSelf || offscreen.gameObject.activeSelf))) UpdateMarker();
         // Reuse the texture while the pointer crosses adjacent rows during scrolling.
         if (!target && Time.unscaledTime - clearedAt > 0.5f) ReleaseMask();
     }

@@ -238,7 +238,8 @@ public sealed class SkillSyncEditorController : MonoBehaviour
     {
         if (!Application.isFocused || EditWorkspace.HasOpenModal) return true;
         if(!initialized) return false;
-        if(GetComponent<SkillSyncObjectPicker>()?.BlocksPointer(point)==true) return true;
+        // The target window floats over the 3D view: the camera still turns around the part being looked for.
+        if(GetComponent<SkillSyncObjectPicker>()?.CoversPoint(point)==true) return true;
         if(Modal) return true;
         return !RectTransformUtility.RectangleContainsScreenPoint(view.viewport,point);
     }
@@ -308,8 +309,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         }
         if(trial!=null) DragTrialObject();
         else trialDragTarget=null;
-        bool pickedFromMenu=PickFromOpenMenu(inside);
-        if(!pickedFromMenu && !Modal && inside && !TextInputFocused && GetComponent<SkillSyncObjectPicker>()?.BlocksPointer(EditInput.MousePosition)!=true)
+        if(!Modal && inside && !TextInputFocused && GetComponent<SkillSyncObjectPicker>()?.BlocksPointer(EditInput.MousePosition)!=true)
         {
             if(ghost!=null)
             {
@@ -815,40 +815,14 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         var picker=GetComponent<SkillSyncObjectPicker>();
         if(picker==null)return;
         pickTarget=null;picker.SetPicking(null);
-        menuPickTarget=which;
         string otherId=which=="A"?Condition.condition.objectBId:Condition.condition.objectAId;
         string currentId=which=="A"?Condition.condition.objectAId:Condition.condition.objectBId;
         picker.Show(Placed,(RectTransform)view.controls.First(c=>c.action=="Pick"+which).button.transform,id=>{BeginPick(which);Pick(id);},()=>{
             BeginPick(which);Notify("部品を3D画面でクリックすると対象になります。3D画面の外をクリックすると終わります",false,1.5f);Refresh();
-        },currentId,otherId,selection.Current!=null?selection.Current.Id:null);
+        },currentId,otherId,selection.Current!=null?selection.Current.Id:null,
+        which=="A"?SkillSyncConditionEditing.TargetLabelA(Condition.condition.type):SkillSyncConditionEditing.TargetLabelB(Condition.condition.type));
     }
     void BeginPick(string which) {pickTarget=which;pickConditionId=conditionId;}
-    // With the target list open, pointing at the 3D view previews the part and a click starts the 3D pick with it
-    // provisional, so "3D画面でクリックして選ぶ" need not be found first.
-    string menuPickTarget;
-    bool menuViewHover;
-    bool PickFromOpenMenu(bool inside)
-    {
-        var picker=GetComponent<SkillSyncObjectPicker>();
-        bool open=picker!=null && picker.IsOpen && menuPickTarget!=null && Condition!=null && !Modal;
-        if(!open || !inside || picker.OverPanel(EditInput.MousePosition))
-        {
-            if(menuViewHover && picker!=null) picker.ClearPreview();
-            menuViewHover=false;
-            return false;
-        }
-        string saved=pickTarget;
-        pickTarget=menuPickTarget;
-        var candidate=ScreenPickCandidate();
-        pickTarget=saved;
-        picker.ShowCandidate(candidate);
-        menuViewHover=true;
-        if(candidate==null || !EditInput.LeftPressedThisFrame()) return false;
-        menuViewHover=false;
-        picker.PickFromView(candidate);
-        PickInView(candidate);
-        return true;
-    }
     void CancelPick()
     {
         if(pickTarget==null) return;
