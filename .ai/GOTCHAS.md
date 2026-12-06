@@ -5,7 +5,7 @@
 - CodexはGUI操作をせず、Unity CLIとEditor APIでcompile、Prefab更新、Player buildと出力物を確認する。GUI操作・PlayModeの実機確認はユーザーが行う。
 - ユーザー依頼でcomputer useによる画面点検をする場合: Playerは全画面の別Spaceで動き、app_*の背景操作ではクリックもドラッグも届かないため、画面全体の操作が必要（サブエージェントからの全画面操作は開始直後に中断されたため、メインセッションで行う）。2026-10の初見UX改善以降、定期autosaveは復旧dataだけへ書く（教材fileは明示保存でのみ変わる）。それ以前のビルドでは現在の教材へ自動保存されるため、テスト編集は元に戻すで取り消す。3Dモデル読込のOSファイル選択パネルと、書き出し先のフォルダー選択パネルはcomputer useで操作できず、ユーザーに操作してもらう。
   - 資料用の画面撮影は`screencapture -x -l<ウインドウID>`（IDは`app_list_windows`）で撮る。全画面撮影には操作中の画面の縁の光が写る。2026-11のMacBook（表示1440×900pt）ではPlayerは2880×1800で描かれ、アプリ部分は16:9で上下に黒帯が付く。
-  - `Docs/実験資料/*.html`のPDFは、このMacにChromeが無いため、Playwrightのキャッシュにある`~/Library/Caches/ms-playwright/chromium-*/chrome-mac-arm64/Google Chrome for Testing.app`を`--headless --no-pdf-header-footer --virtual-time-budget=15000 --print-to-pdf=<出力>`で使って出す（待ち時間なしだとWebフォントが入らない）。`アンケート.html`は`?part=survey`で回答者用、`?part=exp`で実験者用（別紙）だけを出力する。確認は`pdffonts`と`pdftoppm`の画像で行う。
+  - `Docs/実験資料/*.html`のPDFは、`/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`を`--headless --no-pdf-header-footer --virtual-time-budget=15000 --print-to-pdf=<出力>`で使って出す（待ち時間なしだとWebフォントが入らない）。`アンケート.html`は`?part=survey`で回答者用、`?part=exp`で実験者用（別紙）だけを出力する（`アンケート_先生用.pdf`・`アンケート_自分用.pdf`）。`印刷用まとめ.pdf`は`?part`なしで全5ページを出す（`pdfunite`で結合すると圧縮されず、gitがテキストとして差分を出す）。アンケートは白黒で印刷するため、色相のある色を使わず黒・グレーの塗りと線で強調する。確認は`pdffonts`と`pdftoppm`の画像で行う。
   - 印刷では背景の上下左右の端と文字の位置が1px（約0.26mm）単位で丸められ、5mm前後の番号の丸が置かれた位置によって楕円になり、数字も中心からずれる。丸と文字を`::after`に4倍で描いて`scale(.25)`で縮める（`アンケート.html`の「番号の丸と見出しの印」、`操作ガイド.html`の「見出しの丸・凡例の番号…」）。8倍にすると縮める前の大きな箱が印刷時に切られ、ページ下の丸が半分欠ける。字形の偏りの補正は`transform`ではなく余白で文字だけを動かす。
   - Playerのボタンは、直前に`mouse_move`で乗せてからでないとクリックが効かないことがある。スクロールに付けた修飾キー（Shift/Cmd）は届かないので、視点を回すときは「詳細設定」で操作をトラックパッドに切り替え（スクロール＝回転）、終わったらマウスに戻す。`F`で選んだ部品に寄り、`3`で横から見る。
   - 動作確認の自動再生は1手順が数秒で進み、通過した手順は「完了」から「待機中」に戻る。特定の手順で止めるには、手順を選んで［この手順を試す］の直後にEscを押す。`Builds/`には複数の旧Playerが残り、bundle IDも同じなので、点検や再現の前に`~/Library/Logs/DefaultCompany/Editor/Player.log`先頭のMono pathか`ps`で起動中の`.app`を確認する。
@@ -47,6 +47,10 @@
 - Figma取得済みSVGには幅／高さ0のVECTOR（区切り線）が含まれない場合がある。nodes.jsonのstrokeWeight・色・座標から別途描画する。Sprite対応だけの照合では欠落を検出できない。
 - Unityの背景実行による撮影では、Editorの更新継続だけでなくPlay側の`Application.runInBackground`も確認する。Game viewの古いRenderTextureを取得できてしまうため、解像度だけでなく状態変化とフレーム進行も確認する。
 
+- macOSのUnityは`Input.compositionCursorPos`を「画面の下から・実画面のbacking pixel（Retinaの倍率で割って使う）」として扱い、TMP_InputFieldは「上から・Playerの描画解像度」で渡す。全画面のPlayerは1920×1080を黒帯付きで画面に拡大する（1440×900ptのMacBookでは2880×1800に×1.5、上下90px）ため、そのままでは変換候補が画面外や欄から離れた位置に出る。`MacImeCandidateInput`（入力モジュールの`inputOverride`）がmacOSだけ上下反転し、`Display.main.systemWidth/Height`への拡大と黒帯の分を足して渡す（2026-11に実機で欄の真下に出ることを確認）。
+- `TMP_InputField.richText`が既定のtrueのまま、表示側の`textComponent.richText`だけfalseにすると、日本語の入力中の文字が`<u>…</u>`付きでそのまま見える。実行時に作る入力欄は両方をfalseにする。
+- 手順画面で部品を動かして見せる処理（`SkillSyncStepPose`）を足したため、Sceneの配置を読んで保存・書き出しする新しい経路は`SkillSyncStepPose.WithLayout`で包む。包まないと、前の手順の結果の位置が配置として保存される。
+- 追加モデルの原点や向きをGLB側で変えると、ルート以外のノードのTransformが変わり`ImportedModelParts.Signature`が一致しなくなる。そのモデルを使う保存済み教材は「元モデルの部品構造が変更されています」で開けなくなるため、既存のtypeIdは書き換えず、別typeIdの新モデルとして足す（見本の教材は`sourceSignature`を空にし、部品の`localPosition/localRotation`を新しい値にする）。
 - `StartCoroutine`は最初のyieldまで同期実行する。選択直後の詳細パネルでは、UI生成直後に`unscaledDeltaTime`を加算すると重いフレームでスライド終端へ飛び得る。現在位置を適用して一度yieldし、1フレームの進行を上限1/30秒に抑える。開閉は同じroutineで現在位置から反転する。
 
 - `MaterialPropertyBlock`などUnityネイティブ資源をMonoBehaviourのfield initializerで生成しない。`Awake`または明示的な初期化メソッドで生成する。候補輪郭でconstructor例外の後に描画callbackのNullReferenceが毎フレーム続き、スクロールまで重くなった。構文・型チェックでは検出できない。

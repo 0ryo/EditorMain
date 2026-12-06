@@ -12,6 +12,7 @@ public sealed class SelectionBodyDrag
     PlacedObject pressed;
     bool selectOnClick;
     bool dragging;
+    bool refused;
     Vector2 pressPoint;
     Vector3 grabPoint;
     Vector3 startPosition;
@@ -28,6 +29,7 @@ public sealed class SelectionBodyDrag
         grabPoint = hitPoint;
         pressPoint = pointer;
         this.selectOnClick = selectOnClick;
+        refused = false;
     }
 
     public void Cancel()
@@ -36,6 +38,7 @@ public sealed class SelectionBodyDrag
         pressed = null;
         session = null;
         dragging = false;
+        refused = false;
     }
 
     // Returns true while the gesture owns the pointer.
@@ -48,9 +51,11 @@ public sealed class SelectionBodyDrag
             return false;
         }
 
-        if (!dragging && (pointer - pressPoint).sqrMagnitude >= ThresholdSqr)
+        if (!dragging && !refused && (pointer - pressPoint).sqrMagnitude >= ThresholdSqr)
         {
             if (selection.Current == null) { Cancel(); return false; }
+            // Parts of a model or group (and everything in the step editor) stay put; the press still owns the pointer until release.
+            if (!selection.TryBeginTransform()) { refused = true; return true; }
             session = new SelectionTransformSession(selection);
             startPosition = selection.Current.transform.position;
             dragging = true;
@@ -88,11 +93,14 @@ public sealed class SelectionBodyDrag
     {
         var target = pressed;
         bool wasDragging = dragging;
+        bool wasRefused = refused;
         var finishedSession = session;
         pressed = null;
         session = null;
         dragging = false;
+        refused = false;
 
+        if (wasRefused) return;
         if (!wasDragging)
         {
             if (selectOnClick && target != null) selection.SelectPicked(target, false);

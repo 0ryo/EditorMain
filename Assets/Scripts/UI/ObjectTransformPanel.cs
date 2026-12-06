@@ -233,6 +233,11 @@ public sealed class ObjectTransformPanel : MonoBehaviour
         }
 
         var selection = FindFirstObjectByType<SelectionService>();
+        if (selection != null && selection.Current == currentObject && !selection.TryBeginTransform())
+        {
+            RefreshFields(true);
+            return;
+        }
         if (selection != null && selection.Current == currentObject && selection.Selected.Count > 1)
         {
             var gesture = new SelectionTransformSession(selection);

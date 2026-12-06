@@ -165,11 +165,18 @@ public static class ConditionEditorLayoutChecks
         if (parameters > 0 && SkillSyncConditionEditing.Parameter(Condition(type), 0) != null) lastRow = Rect(view, "conditionParameter0Box");
         if (SkillSyncConditionEditing.ChoiceParameter(Condition(type)) != null)
         {
-            var directions = view.controls.Where(c => c.action.StartsWith(SkillSyncConditionEditorView.DirectionActionPrefix, StringComparison.Ordinal)).ToArray();
-            Require(directions.Length == 3 && directions.All(c => c.button.gameObject.activeInHierarchy), type + " shows the three turn directions");
+            var choices = SkillSyncConditionEditing.ChoiceParameter(Condition(type)).choices;
+            var directions = view.controls.Where(c => c.action.StartsWith(SkillSyncConditionEditorView.DirectionActionPrefix, StringComparison.Ordinal) && c.button.gameObject.activeInHierarchy).ToArray();
+            Require(directions.Length == choices.Length, type + " shows one button per choice");
             lastRow = (RectTransform)directions[0].button.transform;
-            foreach (var direction in directions) CheckText(direction.button.GetComponentInChildren<TMP_Text>(), (RectTransform)direction.button.transform, type + ": direction");
-            Require(Active(view, "conditionChoiceLabel"), type + " labels the direction row");
+            foreach (var direction in directions) CheckText(direction.button.transform.Find("Label").GetComponent<TMP_Text>(), (RectTransform)direction.button.transform, type + ": choice");
+            // A one-choice option (引き抜く) is a checkbox row: the box sits left of its label.
+            if (choices.Length == 1)
+            {
+                var box = directions[0].button.transform.Find("OptionBox") as RectTransform;
+                Require(box != null && box.gameObject.activeInHierarchy, type + " shows the option checkbox");
+            }
+            Require(Active(view, "conditionChoiceLabel"), type + " labels the choice row");
         }
         else Require(view.controls.Where(c => c.action.StartsWith(SkillSyncConditionEditorView.DirectionActionPrefix, StringComparison.Ordinal)).All(c => !c.button.gameObject.activeInHierarchy), type + " hides the turn directions");
         CheckRuleFits(Visual(view, "conditionRule").label, type + " rule");
@@ -185,11 +192,17 @@ public static class ConditionEditorLayoutChecks
         Require(Top(note) >= Bottom(lastRow) + 8 && Top(note) - Bottom(lastRow) <= 24, type + " note follows the last visible input without an empty row");
         Require(Bottom(card) - Bottom(note) >= 12 && Bottom(card) - Bottom(note) <= 24, type + " card ends with normal padding");
         Require(Top(summaryBox) >= Bottom(card) + 12 && Top(summaryBox) - Bottom(card) <= 24, type + " summary follows the resized card");
-        if (!requiresB && parameters == 0) Require(card.rect.height < 220, type + " single-object card has no reserved B/parameter space");
+        // A choice row (the 引き抜く checkbox) adds its gap, label and row: 12 + 20 + 8 + 32.
+        float choiceRow = SkillSyncConditionEditing.ChoiceParameter(Condition(type)) != null ? 72 : 0;
+        if (!requiresB && parameters == 0) Require(card.rect.height < 220 + choiceRow, type + " single-object card has no reserved B/parameter space");
         var add = (RectTransform)view.controls.First(c => c.action == "＋ 完了条件を追加").button.transform;
         var trial = (RectTransform)view.controls.First(c => c.action == "▶ この条件を試す").button.transform;
         // "Add" and "trial" share one row below the summary / condition list.
-        Require(Top(add) >= Bottom(summaryBox) + 12 && Mathf.Abs(Top(trial) - Top(add)) < 1 && Bottom(trial) <= 985 && Bottom(add) <= 985, type + " actions do not overlap or leave the inspector");
+        Require(Top(add) >= Bottom(summaryBox) + 12 && Mathf.Abs(Top(trial) - Top(add)) < 1, type + " actions do not overlap");
+        // Below the panel's bottom they are reached by scrolling the whole step panel.
+        var scroll = SkillSyncInspectorScroll.Find(view);
+        Require((Bottom(trial) <= 985 && Bottom(add) <= 985) || (scroll != null && add.IsChildOf(scroll.content) && trial.IsChildOf(scroll.content)),
+            type + " actions stay in the inspector or scroll with it");
         Require(trial.anchoredPosition.x >= add.anchoredPosition.x + add.rect.width + 8 && trial.anchoredPosition.x + trial.rect.width <= add.anchoredPosition.x + 392 + 1, type + " add and trial buttons sit side by side");
         foreach (string role in new[] { "conditionSummary", "objectA", "objectB", "conditionAddLabel", "conditionTestLabel" })
             foreach (var visual in view.visuals.Where(v => v.role == role && v.label != null && v.target.activeInHierarchy))
@@ -241,19 +254,12 @@ public static class ConditionEditorLayoutChecks
             var add = (RectTransform)view.controls.First(c => c.action == "＋ 完了条件を追加").button.transform;
             Require(list.gameObject.activeInHierarchy && !Active(view, "conditionSummary"), name + " replaces the single summary");
             Require(Top(listRect) >= Top(box) + 7 && Bottom(listRect) <= Bottom(box) - 7 && Top(box) >= Bottom(card) + 12, name + " sits inside its box below the card");
-            Require(Top(add) >= Bottom(box) + 12 && Bottom(add) <= 985, name + " leaves room for the action row");
-            float visible = Mathf.Min(list.ContentHeight, listRect.rect.height);
-            Require(listRect.rect.height >= Mathf.Min(list.ContentHeight, SkillSyncItemList.RowHeight) - .5f, name + " shows at least one row");
-            // All rows fit: whole rows only. Some do not: whole rows and the top of the next one, which invites scrolling.
-            float step = SkillSyncItemList.RowHeight + SkillSyncItemList.RowGap;
-            float rowsShown = (listRect.rect.height + SkillSyncItemList.RowGap) / step;
-            if (list.ContentHeight <= listRect.rect.height + .5f)
-                Require(Mathf.Abs(rowsShown - Mathf.Round(rowsShown)) < .01f, name + " shows whole rows only");
-            else
-            {
-                float peek = listRect.rect.height - Mathf.Floor(listRect.rect.height / step) * step;
-                Require(peek >= 10 || listRect.rect.height < step + SkillSyncItemList.PeekHeight, name + " shows the top of the next row");
-            }
+            Require(Top(add) >= Bottom(box) + 12, name + " puts the action row below the list");
+            // Every condition is listed; a page taller than the panel scrolls as a whole (SkillSyncInspectorScroll).
+            Require(Mathf.Abs(listRect.rect.height - list.ContentHeight) < .5f, name + " shows every row");
+            var scroll = SkillSyncInspectorScroll.Find(view);
+            Require(scroll != null && add.IsChildOf(scroll.content) && listRect.IsChildOf(scroll.content) && box.IsChildOf(scroll.content),
+                name + " scrolls with the rest of the step panel");
             var row = listRect.Find("Viewport/Content/Row_0");
             Require(row != null && row.Find("Tag") != null, name + " marks the condition being edited");
             foreach (string part in new[] { "Title", "Detail" })

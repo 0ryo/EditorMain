@@ -218,6 +218,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
     {
         EndTrial(); CancelGhost();
         EditWorkspace.TransformShortcutsSuppressed=false;
+        SelectionService.TransformLocked=false;
         if(graph!=null) graph.GraphChanged-=GraphChanged;
         if(selection!=null) {selection.OnSelectionChanged-=SelectionChanged;selection.OperationMessage-=SelectionMessage;selection.DeleteGuard=null;}
         SkillSyncContextMenu.Close();
@@ -237,7 +238,8 @@ public sealed class SkillSyncEditorController : MonoBehaviour
     {
         if (!Application.isFocused || EditWorkspace.HasOpenModal) return true;
         if(!initialized) return false;
-        if(GetComponent<SkillSyncObjectPicker>()?.BlocksPointer(point)==true) return true;
+        // The target window floats over the 3D view: the camera still turns around the part being looked for.
+        if(GetComponent<SkillSyncObjectPicker>()?.CoversPoint(point)==true) return true;
         if(Modal) return true;
         return !RectTransformUtility.RectangleContainsScreenPoint(view.viewport,point);
     }
@@ -261,6 +263,8 @@ public sealed class SkillSyncEditorController : MonoBehaviour
             return;
         }
         EditWorkspace.TransformShortcutsSuppressed=mode==1 && trial==null;
+        // The step editor only shows the layout; moving placements belongs to 配置を編集 (trial copies use MoveTool's preview).
+        SelectionService.TransformLocked=mode==1;
         var expansion=GetComponent<SkillSyncWorkspaceExpansion>();
         if(expansion!=null) {
             // UD-4 option A: keep the camera rect fixed so selecting a part never opens/closes the right panel.
@@ -286,7 +290,9 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         // A target pick belongs to the condition it was started for; any other step or condition cancels it.
         if(pickTarget!=null && conditionId!=pickConditionId) CancelPick();
         bool inside=RectTransformUtility.RectangleContainsScreenPoint(view.viewport,EditInput.MousePosition);
-        if(pickTarget!=null && !TextInputFocused && SkillSyncObjectPicker.ConfirmPressedThisFrame()) CommitProvisional();
+        if(pickTarget!=null && !TextInputFocused && SkillSyncObjectPicker.ConfirmPressedThisFrame()) FinishPick();
+        // A click registers its part at once; the pick ends when anything other than the 3D view is clicked.
+        else if(pickTarget!=null && EditInput.LeftPressedThisFrame() && (!inside || GetComponent<SkillSyncObjectPicker>()?.BlocksPointer(EditInput.MousePosition)==true)) FinishPick();
         if(!TextInputFocused && EditInput.CancelPressedThisFrame() && SkillSyncInlineRename.EscapeFrame!=Time.frameCount && SkillSyncStepReorder.CancelFrame!=Time.frameCount && reorder?.Dragging!=true)
         {
             if(GetComponent<SkillSyncObjectPicker>()?.IsOpen==true) GetComponent<SkillSyncObjectPicker>().Close();
@@ -303,8 +309,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         }
         if(trial!=null) DragTrialObject();
         else trialDragTarget=null;
-        bool pickedFromMenu=PickFromOpenMenu(inside);
-        if(!pickedFromMenu && !Modal && inside && !TextInputFocused && GetComponent<SkillSyncObjectPicker>()?.BlocksPointer(EditInput.MousePosition)!=true)
+        if(!Modal && inside && !TextInputFocused && GetComponent<SkillSyncObjectPicker>()?.BlocksPointer(EditInput.MousePosition)!=true)
         {
             if(ghost!=null)
             {
@@ -313,11 +318,10 @@ public sealed class SkillSyncEditorController : MonoBehaviour
             }
             else if(pickTarget!=null)
             {
-                // The first click only marks a provisional target; "このオブジェクトに決定" (or Enter) commits it.
+                // Each click sets the target at once; clicking again goes one level inside and sets that part instead.
                 var candidate=ScreenPickCandidate();
-                var picker=GetComponent<SkillSyncObjectPicker>();
-                picker?.ShowCandidate(candidate);
-                if(candidate!=null && EditInput.LeftPressedThisFrame()) picker?.SetProvisional(candidate);
+                GetComponent<SkillSyncObjectPicker>()?.ShowCandidate(candidate);
+                if(candidate!=null && EditInput.LeftPressedThisFrame()) PickInView(candidate);
             }
             else if(trial!=null) SelectTrialObject();
             else if(mode==0 && EditInput.LeftPressedThisFrame()) NoticeLockedClick();
@@ -529,6 +533,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         else if(role=="height" || role=="angle")
         {
             if(!Number(value,out float n)) {Notify("数値を入力してください",true);Refresh();return;}
+            if(ghost==null && selection.Current!=null && !selection.TryBeginTransform()) {Refresh();return;}
             Transform target=ghost!=null?ghost.Transform:selection.Current!=null?selection.Current.transform:null;
             if(target!=null && ghost==null && selectionInfo.multiple) ApplyRelative(role,n);
             else if(target!=null)
@@ -615,6 +620,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         value=(value??"").Trim();
         if(trial!=null || ghost!=null || primary==null || !SelectionService.CanEdit(primary) || value.Length==0) {RefreshValues();return;}
         if(!Number(value,out float percent)) {Notify("数値を入力してください",true);RefreshValues();return;}
+        if(!selection.TryBeginTransform()) {RefreshValues();return;}
         bool together=selectionInfo.multiple;
         float clamped=Mathf.Clamp(percent,10f,1000f);
         if(!Mathf.Approximately(clamped,percent)) Notify("大きさは10〜1000 %の範囲に丸めました",false);
@@ -628,7 +634,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         Vector3 before=BoundsCenter(primary);
         t.localScale*=ratio;
         // Scale around the middle of the part, like dragging a corner does.
-        if(TransformToolSettings.PivotMode==TransformPivotMode.Center) t.position+=before-BoundsCenter(primary);
+        if(!TransformToolSettings.PivotsAtOrigin(t)) t.position+=before-BoundsCenter(primary);
         session.Commit("Scale selection");
         Refresh();
     }
@@ -701,7 +707,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
     {
         var direction=EditorCameraNavigationMath.ScreenDirectionToGroundAxis(cameraView,screenDirection);
         if(ghost!=null) {ghost.Transform.position+=direction*.1f;return;}
-        if(selection.Current==null || !SelectionService.CanEdit(selection.Current)) return;
+        if(selection.Current==null || !SelectionService.CanEdit(selection.Current) || !selection.TryBeginTransform()) return;
         var session=new SelectionTransformSession(selection);selection.Current.transform.position+=direction*.1f;session.Commit("Move 10 cm");
     }
     void AddStep()
@@ -809,46 +815,22 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         var picker=GetComponent<SkillSyncObjectPicker>();
         if(picker==null)return;
         pickTarget=null;picker.SetPicking(null);
-        menuPickTarget=which;
         string otherId=which=="A"?Condition.condition.objectBId:Condition.condition.objectAId;
         string currentId=which=="A"?Condition.condition.objectAId:Condition.condition.objectBId;
         picker.Show(Placed,(RectTransform)view.controls.First(c=>c.action=="Pick"+which).button.transform,id=>{BeginPick(which);Pick(id);},()=>{
-            BeginPick(which);Notify("部品を3D画面でクリックしてください。「このオブジェクトに決定」を押すまで確定しません（Escで取消）",false,1.5f);Refresh();
-        },currentId,otherId,selection.Current!=null?selection.Current.Id:null);
+            BeginPick(which);Notify("部品を3D画面でクリックすると対象になります。3D画面の外をクリックすると終わります",false,1.5f);Refresh();
+        },currentId,otherId,selection.Current!=null?selection.Current.Id:null,
+        which=="A"?SkillSyncConditionEditing.TargetLabelA(Condition.condition.type):SkillSyncConditionEditing.TargetLabelB(Condition.condition.type));
     }
     void BeginPick(string which) {pickTarget=which;pickConditionId=conditionId;}
-    // With the target list open, pointing at the 3D view previews the part and a click starts the 3D pick with it
-    // provisional, so "3D画面でクリックして選ぶ" need not be found first.
-    string menuPickTarget;
-    bool menuViewHover;
-    bool PickFromOpenMenu(bool inside)
-    {
-        var picker=GetComponent<SkillSyncObjectPicker>();
-        bool open=picker!=null && picker.IsOpen && menuPickTarget!=null && Condition!=null && !Modal;
-        if(!open || !inside || picker.OverPanel(EditInput.MousePosition))
-        {
-            if(menuViewHover && picker!=null) picker.ClearPreview();
-            menuViewHover=false;
-            return false;
-        }
-        string saved=pickTarget;
-        pickTarget=menuPickTarget;
-        var candidate=ScreenPickCandidate();
-        pickTarget=saved;
-        picker.ShowCandidate(candidate);
-        menuViewHover=true;
-        if(candidate==null || !EditInput.LeftPressedThisFrame()) return false;
-        menuViewHover=false;
-        picker.PickFromView(candidate);
-        Refresh();
-        return true;
-    }
     void CancelPick()
     {
         if(pickTarget==null) return;
         pickTarget=null;GetComponent<SkillSyncObjectPicker>()?.Close();
     }
-    void Pick(string id)
+    void Pick(string id) => Pick(id,true);
+    // From the 3D view the pick mode stays on (the next click can go one level inside); from a list it ends.
+    void Pick(string id,bool finish)
     {
         if(pickTarget!=null && conditionId!=pickConditionId) {CancelPick();Refresh();return;}
         if(Condition==null) {pickTarget=null;Notify("先に完了条件を追加してください",true);Refresh();return;}
@@ -857,18 +839,27 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         {pickTarget=null;Refresh();return;}
         if(id==(which=="A"?Condition.condition.objectBId:Condition.condition.objectAId) && !string.IsNullOrEmpty(id))
         {pickTarget=null;Notify(which=="A"?"近づける先と同じ部品は選べません":"動かすものと同じ部品は選べません",true);Refresh();return;}
-        graph.UpdateConditionData(Condition.nodeId,"Choose condition object",data=>
-        {
-            if(which=="A") data.objectAId=id;else data.objectBId=id;
-        });
-        pickTarget=null;GetComponent<SkillSyncObjectPicker>()?.SetPicking(null);Refresh(); // the field shows the new target; no notice needed
+        if(id!=(which=="A"?Condition.condition.objectAId:Condition.condition.objectBId))
+            graph.UpdateConditionData(Condition.nodeId,"Choose condition object",data=>
+            {
+                if(which=="A") data.objectAId=id;else data.objectBId=id;
+            });
+        if(finish) {pickTarget=null;GetComponent<SkillSyncObjectPicker>()?.SetPicking(null);}
+        Refresh(); // the field shows the new target; no notice needed
     }
-    void CommitProvisional()
+    void PickInView(PlacedObject candidate)
     {
-        var picker=GetComponent<SkillSyncObjectPicker>();
-        var chosen=picker!=null?picker.Provisional:null;
-        if(chosen==null || pickTarget==null) return;
-        Pick(chosen.Id);
+        if(candidate==null || pickTarget==null || Condition==null) return;
+        // The other field's part is refused without ending the pick: the next click can choose another part.
+        if(candidate.Id==(pickTarget=="A"?Condition.condition.objectBId:Condition.condition.objectAId))
+        {Notify(pickTarget=="A"?"近づける先と同じ部品は選べません":"動かすものと同じ部品は選べません",true);return;}
+        Pick(candidate.Id,false);
+        if(pickTarget!=null) GetComponent<SkillSyncObjectPicker>()?.SetProvisional(candidate);
+    }
+    void FinishPick()
+    {
+        if(pickTarget==null) return;
+        pickTarget=null;GetComponent<SkillSyncObjectPicker>()?.SetPicking(null);Refresh();
     }
     void SelectCondition(string id)
     {
@@ -1454,6 +1445,9 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         if(!initialized) return;
         int state=Modal?5:trial!=null?(trial.Complete?4:2):ghost!=null?3:mode;
         RefreshStepVisibility();
+        RefreshStepPose();
+        // Another step starts at the top of the right panel.
+        if(stepId!=inspectorStepId) {inspectorStepId=stepId;SkillSyncInspectorScroll.Find(view)?.ScrollToTop();}
         view.Show(state);extras?.BringToFront();RebuildObjects();RefreshValues();
     }
     void RefreshValues()
@@ -1463,7 +1457,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         var picker=GetComponent<SkillSyncObjectPicker>();
         if(picker!=null) {
             picker.CancelPicking=()=>{pickTarget=null;Refresh();};
-            picker.ConfirmPicking=CommitProvisional;
+            picker.ConfirmPicking=FinishPick;
             picker.SetPicking(pickTarget);
         }
         view.Value("project",project.CurrentProjectName);
@@ -1495,6 +1489,8 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         var lookup=PlacedLookup();
         PlacedObject Find(string id)=>!string.IsNullOrEmpty(id) && lookup.TryGetValue(id,out var found)?found:null;
         var a=Find(Condition?.condition.objectAId);var b=requiresB?Find(Condition?.condition.objectBId):null;
+        // A tool put on a part in this step (a wrench on a nut) is measured at its tip, as the trial judges it.
+        bool toolOnPart=Step!=null && SkillSyncConditionMotion.IsToolApproach(Condition?.condition,graph.GetConditionNodesForStep(stepId));
         // Retain the selected condition, but only show its targets in the step view.
         bool showConditionLabels=mode==1 || trial!=null;
         PositionLabel(view.partALabel,labelTargetA=trial!=null?trial.Find(Condition?.condition.objectAId):ghost!=null?ghost.Transform:showConditionLabels&&a!=null?a.transform:target,
@@ -1504,7 +1500,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         if(view.objectBThumbnail!=null) {view.objectBThumbnail.texture=ObjectThumbnail(b);view.objectBThumbnail.enabled=b!=null;}
         if(view.conditionOverlay!=null) view.conditionOverlay.Configure(cameraView,
             trial!=null?trial.Find(Condition?.condition.objectAId):mode==1 && distanceCondition && a!=null?a.transform:null,
-            trial!=null?trial.Find(Condition?.condition.objectBId):mode==1 && distanceCondition && b!=null?b.transform:null,DistanceLimit(),trial!=null && trial.InRange);
+            trial!=null?trial.Find(Condition?.condition.objectBId):mode==1 && distanceCondition && b!=null?b.transform:null,DistanceLimit(),trial!=null && trial.InRange,toolOnPart);
         view.Text("objectA",a!=null?SkillSyncObjectPicker.DisplayLabel(a):"対象を選択してください");
         view.Text("objectB",b!=null?SkillSyncObjectPicker.DisplayLabel(b):"対象を選択してください");
         bool valid=SkillSyncConditionEditing.TargetsValid(Condition?.condition,lookup.ContainsKey);
@@ -1549,7 +1545,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         leftTabs?.Apply(placedRootCount,!string.IsNullOrEmpty(partsFilter));
         if(noSteps) view.HideInspectorBelowHeading();
         view.Text("status",pickTarget!=null?status:ghost!=null?"＋ 部品を置く場所を選んでいます":trial!=null?trial.Complete?"✓ 条件が成立しました":"▶ 動作確認中：部品をドラッグするか、矢印や輪のつまみで動かして確かめます":current!=null?"Escで選択を解除":"部品を選択してください"); // the right panel already names what is selected
-        if(trial==null) view.viewportDistance.text=valid && distanceCondition?$"現在の距離 {Vector3.Distance(SkillSyncTrialSession.Center(a.transform),SkillSyncTrialSession.Center(b.transform))*100:0} cm":"";
+        if(trial==null) view.viewportDistance.text=valid && distanceCondition?$"現在の距離 {SkillSyncConditionMotion.JudgeDistance(a.transform,b.transform,toolOnPart)*100:0} cm":"";
         view.viewportDistance.transform.parent.gameObject.SetActive(valid && distanceCondition && (view.State==1 || trial!=null));
         view.viewportGrid.text=EditSnapSettings.Enabled?$"吸着の間隔 {EditSnapSettings.GridSize*100:0.##} cm":"吸着：オフ";
         view.viewportGrid.color=new Color32(88,103,124,255);
@@ -1674,7 +1670,9 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         trialMoveTool = FindFirstObjectByType<MoveTool>();
         PauseTool(trialMoveTool);
         PlacedObjectEditState.SetStepHidden(null);
-        try {trial=new SkillSyncTrialSession(Placed);}
+        // The copies start from the layout, then take the earlier steps' results (the trial does not read the step view).
+        SkillSyncStepPose.Clear();poseKey=null;
+        try {trial=new SkillSyncTrialSession(Placed);trial.ApplyEarlier(EarlierConditions(stepId,null));}
         catch(Exception e) {EndTrial();Notify("試行を開始できません: "+e.Message,true);Debug.LogException(e);Refresh();return;}
         HidePulledInTrial();
         logs.Clear();trialTime=0;walkthroughTime=0;trialCarried=false;
@@ -1686,7 +1684,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         trialSelected = trialSelectedId != null ? trial.Find(trialSelectedId) : null;
         UpdateTrialGizmo();
         if (trialMoveTool != null) trialMoveTool.enabled = true;
-        autoplay=new SkillSyncTrialAutoplay(cameraView,Log,m=>Notify(m,false));
+        autoplay=new SkillSyncTrialAutoplay(Log,m=>Notify(m,false));
         Log("動作の確認を開始");Refresh();
     }
     // Parts pulled off ("引く" with the 引き抜く option) in an earlier step are gone in the steps after it, unless a later
@@ -1723,6 +1721,41 @@ public sealed class SkillSyncEditorController : MonoBehaviour
     {
         var hidden=mode==1 && trial==null?PulledBefore(stepId):null;
         PlacedObjectEditState.SetStepHidden(hidden!=null && hidden.Count>0?hidden.Select(FindPlaced).Where(p=>p!=null):null);
+    }
+    // The completion conditions before a step (and before one of its conditions, when given), in display order,
+    // each with the conditions of its own step (a "回す" finds the part it turns about there).
+    List<(ConditionNodeData condition,IReadOnlyList<ScenarioNode> step)> EarlierConditions(string currentStepId,string currentConditionId)
+    {
+        var earlier=new List<(ConditionNodeData,IReadOnlyList<ScenarioNode>)>();
+        if(graph==null || string.IsNullOrEmpty(currentStepId)) return earlier;
+        foreach(var step in graph.GetDisplayOrderedSteps())
+        {
+            var conditions=graph.GetConditionNodesForStep(step.nodeId);
+            foreach(var c in conditions)
+            {
+                if(step.nodeId==currentStepId && (currentConditionId==null || c.nodeId==currentConditionId)) return earlier;
+                if(c?.condition!=null) earlier.Add((c.condition,conditions));
+            }
+            if(step.nodeId==currentStepId) return earlier;
+        }
+        return new List<(ConditionNodeData,IReadOnlyList<ScenarioNode>)>();
+    }
+    // In the step editor, the parts stand where the earlier conditions leave them (a jack already placed, a nut already
+    // loosened), up to the selected condition. Only the view changes: saving and exporting use the layout (SkillSyncStepPose).
+    string poseKey,inspectorStepId;
+    void RefreshStepPose()
+    {
+        if(mode!=1 || trial!=null || graph==null)
+        {
+            SkillSyncStepPose.Clear();poseKey=null;return;
+        }
+        var earlier=EarlierConditions(stepId,conditionId);
+        var key=new System.Text.StringBuilder(stepId).Append('|').Append(conditionId);
+        foreach(var (condition,_) in earlier) key.Append('|').Append(JsonUtility.ToJson(condition));
+        string next=key.ToString();
+        if(next==poseKey && !SkillSyncStepPose.Stale) return;
+        poseKey=next;
+        SkillSyncStepPose.Apply(earlier);
     }
     void PauseTool(Behaviour tool) {if(tool!=null) {pausedTools[tool]=tool.enabled;tool.enabled=false;}}
     void EndTrial()
@@ -2035,7 +2068,7 @@ public sealed class SkillSyncEditorController : MonoBehaviour
         var result=TeachingMaterialExportWorkflow.Run(
             (out string message)=>project.Save(project.CurrentProjectName,out message),
             ()=>{validation=graph.ValidateGraph();return validation.CanExport;},
-            ()=>TeachingMaterialExportService.Export(graph.BuildScenarioExport(),placement,root,materialName));
+            ()=>SkillSyncStepPose.WithLayout(()=>TeachingMaterialExportService.Export(graph.BuildScenarioExport(),placement,root,materialName)));
         status=result.message;
         if(result.outcome==TeachingMaterialExportWorkflow.Outcome.InvalidGraph)
         {

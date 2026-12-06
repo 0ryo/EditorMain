@@ -53,6 +53,7 @@
     <Compile Include="Assets/Scripts/UI/CatalogCardCollection.cs" />
     <Compile Include="Assets/Scripts/SelectionGroups.cs" />
     <Compile Include="Assets/Scripts/UI/TerminalNodeUI.cs" />
+    <Compile Include="Assets/Scripts/Services/SkillSyncConditionMotion.cs" />
     <Compile Include="Assets/Scripts/Services/TeachingMaterialArchive.cs" />
     <Compile Include="Assets/Scripts/UI/SkillSyncModalKit.cs" />
     <Compile Include="Assets/Scripts/UI/SkillSyncViewMemory.cs" />
@@ -109,10 +110,12 @@
     <Compile Include="Assets/Scripts/Services/CurriculumGraphService.cs" />
     <Compile Include="Assets/Scripts/ExportFileNameUtility.cs" />
     <Compile Include="Assets/Scripts/UI/DesignTokens.cs" />
+    <Compile Include="Assets/Scripts/Services/SkillSyncStepPose.cs" />
     <Compile Include="Assets/Scripts/EditModeService.cs" />
     <Compile Include="Assets/Scripts/Services/TeachingMaterialExportWorkflow.cs" />
     <Compile Include="Assets/Scripts/PlacementOverlapDetector.cs" />
     <Compile Include="Assets/Scripts/EditorUiInputBlocker.cs" />
+    <Compile Include="Assets/Scripts/UI/SkillSyncInspectorScroll.cs" />
     <Compile Include="Assets/Scripts/UI/SkillSyncDesignLayout.cs" />
     <Compile Include="Assets/Scripts/UI/HintPanelController.cs" />
     <Compile Include="Assets/Scripts/UI/SkillSyncConfirmDialog.cs" />
@@ -186,6 +189,7 @@
     <Compile Include="Assets/Scripts/RotateTool.cs" />
     <Compile Include="Assets/Scripts/PlacedObjectEditState.cs" />
     <Compile Include="Assets/Scripts/PlacementExportModel.cs" />
+    <Compile Include="Assets/Scripts/UI/MacImeCandidateInput.cs" />
     <Compile Include="Assets/Scripts/UI/SkillSyncWorkspaceExpansion.cs" />
     <Compile Include="Assets/Scripts/UI/SkillSyncViewportTools.cs" />
     <Compile Include="Assets/Scripts/Core/ScenarioExportModel.cs" />

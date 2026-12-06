@@ -84,9 +84,16 @@ public class EditorCameraController : MonoBehaviour
     public float trackpadZoomGain = 0.3f;
 
     [Header("Limits")]
-    public float minDistance = 1.2f;
+    // Close enough to inspect a socket or bolt head; the old 1.2 m stopped the wheel short of small parts.
+    public const float CloseUpMinDistance = 0.05f;
+    public const float CloseUpMinOrthographicSize = 0.02f;
+    // Wheel-in at the minimum distance moves the pivot forward by this scale instead of stopping.
+    const float DollyThroughStep = 0.5f;
+    // The orthographic camera stays this far back so nearby parts are not clipped.
+    const float MinOrthographicCameraDistance = 1.2f;
+    public float minDistance = CloseUpMinDistance;
     public float maxDistance = 240f;
-    public float minOrthographicSize = 0.4f;
+    public float minOrthographicSize = CloseUpMinOrthographicSize;
     public float maxOrthographicSize = 80f;
     public float minPitch = -80f;
     public float maxPitch = 80f;
@@ -302,6 +309,14 @@ public class EditorCameraController : MonoBehaviour
         Transition(() => focused = FocusSelectedCore());
         Notice?.Invoke(focused ? "選択した部品を表示" : "部品を選ぶと、その部品を画面に収めて表示します");
         return focused;
+    }
+
+    // Frames one part without selecting it (the 見る button of the target list).
+    public bool FocusObject(PlacedObject item)
+    {
+        if (item == null || !SelectionRegionUtility.TryGetBounds(item, out var bounds)) return false;
+        Transition(() => FocusBounds(bounds.center, Mathf.Max(0.3f, bounds.extents.magnitude)));
+        return true;
     }
 
     bool FocusSelectedCore()
@@ -565,6 +580,10 @@ public class EditorCameraController : MonoBehaviour
 
     void NormalizeZoomSensitivity()
     {
+        // Saved scenes still carry the old stops (1.2 m / 0.4).
+        if (!float.IsFinite(minDistance) || minDistance > CloseUpMinDistance) minDistance = CloseUpMinDistance;
+        if (!float.IsFinite(minOrthographicSize) || minOrthographicSize > CloseUpMinOrthographicSize) minOrthographicSize = CloseUpMinOrthographicSize;
+
         // Old scenes store an additive world-distance speed (normally 18).
         // Migrate those values before CatalogUI captures its sensitivity baseline.
         if (!float.IsFinite(zoomSpeed) || zoomSpeed <= 0f)
@@ -677,12 +696,17 @@ public class EditorCameraController : MonoBehaviour
             return;
         }
 
+        float currentDistance = transform.localPosition.magnitude;
         float targetDistance = EditorCameraNavigationMath.CalculatePerspectiveDistance(
-            transform.localPosition.magnitude,
+            currentDistance,
             scroll,
             zoomSpeed,
             minDistance,
             maxDistance);
+
+        // Already at the closest distance: keep going by carrying the pivot forward.
+        if (scroll > 0f && currentDistance <= minDistance * 1.001f && float.IsFinite(zoomSpeed) && zoomSpeed > 0f)
+            pivot.position += transform.forward * (DollyThroughStep * (1f - Mathf.Exp(-scroll * zoomSpeed)));
 
         SetCameraDistance(targetDistance);
         LogDiagnostics("Zoom", true, Vector2.zero, rawScrollY);
@@ -693,7 +717,7 @@ public class EditorCameraController : MonoBehaviour
         float distance = EditorCameraNavigationMath.CalculateOrthographicCameraDistance(
             orthographicSize,
             orthographicDistancePerSize,
-            minDistance,
+            Mathf.Max(minDistance, MinOrthographicCameraDistance),
             maxDistance);
 
         Vector3 direction = transform.localPosition.sqrMagnitude > 0.0001f

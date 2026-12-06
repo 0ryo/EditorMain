@@ -50,6 +50,7 @@
   <ItemGroup>
     <Compile Include="Assets/Editor/Automation/SkillSyncSplitBuilder.cs" />
     <Compile Include="Assets/Editor/Automation/GroupSelectionChecks.cs" />
+    <Compile Include="Assets/Editor/Automation/ImpactWrenchPrefabBuilder.cs" />
     <Compile Include="Assets/Editor/Automation/ProjectAssetValidator.cs" />
     <Compile Include="Assets/Editor/Automation/AutomationEntry.cs" />
     <Compile Include="Assets/Editor/Automation/RuntimeGltfShaderBuildSetup.cs" />
